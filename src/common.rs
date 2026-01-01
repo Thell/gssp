@@ -1,0 +1,393 @@
+// common.rs
+
+use std::{collections::HashMap, fmt, fs};
+
+use fast_paths::{FastGraph, InputGraph, Params, PathCalculator};
+use indexmap::IndexMap;
+use nohash_hasher::{BuildNoHashHasher, IntMap, IntSet};
+use petgraph::{algo::astar, graph::NodeIndex, prelude::StableDiGraph};
+use rand::Rng;
+use rapidhash::RapidHashMap;
+use smallvec::SmallVec;
+
+#[derive(serde::Deserialize, Debug, Clone)]
+pub struct Position {
+    pub x: f64,
+    pub z: f64,
+    pub y: f64,
+}
+
+#[derive(serde::Deserialize)]
+pub struct ExplorationNodeDataInternal {
+    pub need_exploration_point: usize,
+    pub is_base_town: bool,
+    pub link_list: Vec<usize>,
+    pub position: Position,
+
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone)]
+#[allow(unused)]
+pub struct ExplorationNodeData {
+    pub waypoint_key: usize,
+    pub need_exploration_point: usize,
+    pub is_base_town: bool,
+    pub link_list: Vec<usize>,
+    pub position: Position,
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+pub struct ExplorationData {
+    pub nodes: Vec<ExplorationNodeData>,
+    pub num_nodes: usize,
+    pub max_weight: usize,
+    pub ref_graph: StableDiGraph<usize, usize>,
+    pub index_to_neighbors: Vec<SmallVec<[usize; 4]>>,
+    pub index_to_weighted_neighbors: Vec<SmallVec<[(usize, usize); 4]>>,
+    pub waypoint_to_index: IntMap<usize, usize>,
+    pub index_to_waypoint: IntMap<usize, usize>,
+    pub index_to_weight: IntMap<usize, usize>,
+    pub waypoint_to_weight: IntMap<usize, usize>,
+    pub arc_key_to_index: HashMap<(usize, usize), usize>,
+    pub arc_index_to_key: HashMap<usize, (usize, usize)>,
+    pub arc_key_tail_adj_index: RapidHashMap<(usize, usize), usize>,
+    pub input_graph: InputGraph,
+    pub fast_graph: FastGraph,
+    pub calc: PathCalculator, // doesn't implement Clone or Debug so we have to make our own.
+}
+
+impl fmt::Debug for ExplorationData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExplorationData")
+            .field("nodes", &self.nodes)
+            .field("num_nodes", &self.num_nodes)
+            .field("max_weight", &self.max_weight)
+            .field("ref_graph", &self.ref_graph)
+            .field("index_to_neighbors", &self.index_to_neighbors)
+            .field(
+                "index_to_weighted_neighbors",
+                &self.index_to_weighted_neighbors,
+            )
+            .field("waypoint_to_index", &self.waypoint_to_index)
+            .field("index_to_waypoint", &self.index_to_waypoint)
+            .field("index_to_weight", &self.index_to_weight)
+            .field("waypoint_to_weight", &self.waypoint_to_weight)
+            .field("arc_key_to_index", &self.arc_key_to_index)
+            .field("arc_index_to_key", &self.arc_index_to_key)
+            .field("arc_key_tail_adj_index", &self.arc_key_tail_adj_index)
+            .field("input_graph", &self.input_graph)
+            .field("fast_graph", &self.fast_graph)
+            .field("calc", &"PathCalculator(...)")
+            .finish()
+    }
+}
+
+impl Clone for ExplorationData {
+    fn clone(&self) -> Self {
+        let cloned_fast_graph = self.fast_graph.clone();
+        Self {
+            nodes: self.nodes.clone(),
+            num_nodes: self.num_nodes,
+            max_weight: self.max_weight,
+            ref_graph: self.ref_graph.clone(),
+            index_to_neighbors: self.index_to_neighbors.clone(),
+            index_to_weighted_neighbors: self.index_to_weighted_neighbors.clone(),
+            waypoint_to_index: self.waypoint_to_index.clone(),
+            index_to_waypoint: self.index_to_waypoint.clone(),
+            index_to_weight: self.index_to_weight.clone(),
+            waypoint_to_weight: self.waypoint_to_weight.clone(),
+            arc_key_to_index: self.arc_key_to_index.clone(),
+            arc_index_to_key: self.arc_index_to_key.clone(),
+            arc_key_tail_adj_index: self.arc_key_tail_adj_index.clone(),
+            input_graph: self.input_graph.clone(),
+            fast_graph: cloned_fast_graph.clone(),
+            calc: fast_paths::create_calculator(&cloned_fast_graph),
+        }
+    }
+}
+
+impl ExplorationData {
+    pub fn load_from_json(path: Option<&str>) -> Self {
+        let path = path.unwrap_or("data/clean_exploration.json");
+        let raw = fs::read_to_string(path).expect("missing JSON");
+
+        let nodes_map: IndexMap<String, ExplorationNodeDataInternal> =
+            serde_json::from_str(&raw).expect("invalid JSON");
+
+        let mut nodes: Vec<ExplorationNodeData> = nodes_map
+            .into_iter()
+            .map(|(key_str, data)| {
+                let waypoint_key = key_str.parse::<usize>().unwrap();
+                ExplorationNodeData {
+                    waypoint_key,
+                    need_exploration_point: data.need_exploration_point,
+                    is_base_town: data.is_base_town,
+                    link_list: data.link_list,
+                    extra: data.extra,
+                    position: data.position,
+                }
+            })
+            .collect();
+
+        // Recursively remove any invalid link_list entries and any nodes without a link_list
+        let mut valid_node_ids = IntSet::from_iter(nodes.iter().map(|n| n.waypoint_key));
+        loop {
+            for n in nodes.iter_mut() {
+                n.link_list.retain(|l| valid_node_ids.contains(l));
+            }
+
+            let mut removables = Vec::new();
+            let tmp_nodes = nodes.clone();
+            for n in tmp_nodes.iter() {
+                if n.link_list.is_empty() || !valid_node_ids.contains(&n.waypoint_key) {
+                    removables.push(n);
+                }
+            }
+            removables.iter().for_each(|n| {
+                nodes.remove(n.waypoint_key);
+                valid_node_ids.remove(&n.waypoint_key);
+            });
+            if removables.is_empty() {
+                break;
+            } else {
+                valid_node_ids = IntSet::from_iter(nodes.iter().map(|n| n.waypoint_key));
+            }
+        }
+
+        let num_nodes = nodes.len();
+        let mut max_weight = 0;
+
+        let mut ref_graph = StableDiGraph::<usize, usize>::with_capacity(num_nodes, num_nodes * 2);
+        let mut index_to_neighbors = Vec::with_capacity(num_nodes);
+        let mut index_to_weighted_neighbors = Vec::with_capacity(num_nodes);
+        let mut waypoint_to_index =
+            IntMap::with_capacity_and_hasher(num_nodes, BuildNoHashHasher::default());
+        let mut index_to_waypoint =
+            IntMap::with_capacity_and_hasher(num_nodes, BuildNoHashHasher::default());
+        let mut index_to_weight =
+            IntMap::with_capacity_and_hasher(num_nodes, BuildNoHashHasher::default());
+        let mut waypoint_to_weight =
+            IntMap::with_capacity_and_hasher(num_nodes, BuildNoHashHasher::default());
+        let mut arc_key_to_index = HashMap::new();
+        let mut arc_index_to_key = HashMap::new();
+        let mut arc_key_tail_adj_index = RapidHashMap::default();
+
+        // First pass: populate node data and mappings
+        for node_data in nodes.iter() {
+            let waypoint_key = node_data.waypoint_key;
+            let idx = ref_graph.add_node(node_data.need_exploration_point).index();
+
+            waypoint_to_index.insert(waypoint_key, idx);
+            index_to_waypoint.insert(idx, waypoint_key);
+
+            waypoint_to_weight.insert(waypoint_key, node_data.need_exploration_point);
+            index_to_weight.insert(idx, node_data.need_exploration_point);
+
+            max_weight = max_weight.max(node_data.need_exploration_point);
+        }
+        // Second pass: populate neighbors
+        for node_data in nodes.iter() {
+            let waypoint_key = node_data.waypoint_key;
+            let idx = waypoint_to_index[&waypoint_key];
+            let mut neighbors = SmallVec::<[usize; 4]>::with_capacity(node_data.link_list.len());
+            let mut weighted_neighbors =
+                SmallVec::<[(usize, usize); 4]>::with_capacity(node_data.link_list.len());
+            neighbors.extend(
+                node_data
+                    .link_list
+                    .iter()
+                    .filter_map(|&i| waypoint_to_index.get(&i).copied()),
+            );
+            // weighted_neighbors should be [(neighbor_index, neighbor_weight), ...]
+            weighted_neighbors.extend(node_data.link_list.iter().map(|&i| {
+                let neighbor_idx = waypoint_to_index[&i];
+                let neighbor_weight = index_to_weight[&neighbor_idx];
+                (neighbor_idx, neighbor_weight)
+            }));
+            index_to_weighted_neighbors.push(weighted_neighbors);
+            neighbors.sort_unstable();
+            index_to_neighbors.insert(idx, neighbors);
+        }
+        // Sort weighted neighbors in ascending order
+        for weighted_neighbors in index_to_weighted_neighbors.iter_mut() {
+            weighted_neighbors.sort_unstable_by_key(|(w, _)| *w);
+        }
+        for (u_idx, weighted_neighbors) in index_to_weighted_neighbors.iter().enumerate() {
+            for (pos, (v_idx, _)) in weighted_neighbors.iter().enumerate() {
+                arc_key_tail_adj_index.insert((u_idx, *v_idx), pos);
+            }
+        }
+        for (u_idx, weighted_neighbors) in index_to_weighted_neighbors.iter().enumerate() {
+            for (pos, (v_idx, _)) in weighted_neighbors.iter().enumerate() {
+                assert_eq!(
+                    arc_key_tail_adj_index[&(u_idx, *v_idx)],
+                    pos,
+                    "Mismatch for ({u_idx}, {v_idx})"
+                );
+            }
+        }
+
+        // Third pass: populate edge data use head node weights
+        for node_data in nodes.iter() {
+            let u_wp = node_data.waypoint_key;
+            let u_idx = waypoint_to_index[&u_wp];
+            for &v_wp in &node_data.link_list {
+                let v_idx = waypoint_to_index[&v_wp];
+                let v_weight = index_to_weight[&v_idx];
+                let edge_idx =
+                    ref_graph.add_edge(NodeIndex::new(u_idx), NodeIndex::new(v_idx), v_weight);
+                arc_key_to_index.insert((u_wp, v_wp), edge_idx.index());
+                arc_index_to_key.insert(edge_idx.index(), (u_wp, v_wp));
+            }
+        }
+
+        // NOTE: fast_paths does not allow zero weight edges.
+        // Scaling by a weight factor >= max(w(i)) * ∑w(i) allows a nominal weight of 1 to be
+        // the reduced 'zero weight' edge cost ensuring the results are correct.
+        let weight_factor = ref_graph.edge_weights().sum::<usize>() * max_weight;
+        let mut input_graph = InputGraph::new();
+        for arc_idx in ref_graph.edge_indices() {
+            if let Some((u_idx, v_idx)) = ref_graph.edge_endpoints(arc_idx) {
+                let mut w = ref_graph.edge_weight(arc_idx).unwrap() * weight_factor;
+                if w == 0 {
+                    w = 1;
+                }
+                input_graph.add_edge(u_idx.index(), v_idx.index(), w);
+            }
+        }
+        input_graph.freeze();
+
+        // These params provide the fastest query time.
+        let params = Params::new(0.1, 200, 200, 200); // default: 0.1, 500, 100, 500
+        let fast_graph = fast_paths::prepare_with_params(&input_graph, &params);
+        let calc = fast_paths::create_calculator(&fast_graph);
+
+        Self {
+            nodes,
+            max_weight,
+            num_nodes,
+            ref_graph,
+            index_to_neighbors,
+            index_to_weighted_neighbors,
+            waypoint_to_index,
+            index_to_waypoint,
+            index_to_weight,
+            waypoint_to_weight,
+            arc_key_to_index,
+            arc_index_to_key,
+            arc_key_tail_adj_index,
+            input_graph,
+            fast_graph,
+            calc,
+        }
+    }
+
+    pub fn dijkstra_path(&self, start: usize, goal: usize) -> Option<(usize, Vec<usize>)> {
+        let start_idx = petgraph::graph::NodeIndex::new(start);
+        let goal_idx = petgraph::graph::NodeIndex::new(goal);
+
+        astar(
+            &self.ref_graph,
+            start_idx,
+            |finish| finish == goal_idx,
+            |e| *e.weight(),
+            |_| 0, // zero heuristic → pure Dijkstra
+        )
+        .map(|(cost, nodes)| (cost, nodes.into_iter().map(|n| n.index()).collect()))
+    }
+
+    pub fn generate_pairs(&self, count: usize, min_cost: Option<usize>) -> Vec<(usize, usize)> {
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
+        let mut rng = StdRng::seed_from_u64(12345);
+        // let mut rng = rand::rng();
+        let mut out = Vec::with_capacity(count);
+
+        while out.len() < count {
+            let s_idx = rng.random_range(0..self.num_nodes);
+            let t_idx = rng.random_range(0..self.num_nodes);
+
+            if let Some((_, idx_path)) = self.dijkstra_path(s_idx, t_idx) {
+                let wp_path = self.index_to_waypoint_many(&idx_path);
+                let cost = self.waypoint_to_weight_many(&wp_path).iter().sum::<usize>();
+
+                if min_cost.is_none_or(|m| cost >= m) {
+                    let s_wp = self.index_to_waypoint[&s_idx];
+                    let t_wp = self.index_to_waypoint[&t_idx];
+                    out.push((s_wp, t_wp));
+                }
+            }
+        }
+
+        out
+    }
+
+    pub fn index_to_waypoint_many(&self, path: &[usize]) -> Vec<usize> {
+        path.iter()
+            .map(|&idx| self.index_to_waypoint[&idx])
+            .collect()
+    }
+
+    pub fn index_to_weight_many(&self, indices: &[usize]) -> Vec<usize> {
+        indices
+            .iter()
+            .map(|idx| self.index_to_weight[&idx])
+            .collect()
+    }
+
+    pub fn waypoint_to_weight_many(&self, waypoints: &[usize]) -> Vec<usize> {
+        waypoints
+            .iter()
+            .map(|wp| self.waypoint_to_weight[wp])
+            .collect()
+    }
+
+    pub fn query_idx_distance(&mut self, start_idx: usize, goal_idx: usize) -> usize {
+        self.calc
+            .calc_path(&self.fast_graph, start_idx, goal_idx)
+            .unwrap()
+            .get_weight()
+    }
+
+    pub fn sort_by_distance(&mut self, wp_pairs: &mut [(usize, usize)]) {
+        wp_pairs.sort_by_key(|(s, t)| self.query_idx_distance(*s, *t));
+    }
+
+    pub fn subgraph_stable(&self, nodes: &[usize]) -> StableDiGraph<usize, usize> {
+        let nodes = IntSet::from_iter(nodes.iter().copied());
+        let mut subgraph = self.ref_graph.clone();
+        subgraph.retain_nodes(|_g, n| nodes.contains(&n.index()));
+        subgraph
+    }
+
+    pub fn all_have_paths(&self, nodes: &[usize], pairs: &[(usize, usize)]) -> bool {
+        let mut nodes = nodes.to_vec();
+        for &(s, t) in pairs {
+            nodes.push(s);
+            nodes.push(t);
+        }
+        let subgraph = self.subgraph_stable(&nodes);
+        let mut final_result = true;
+        for (s, t) in pairs {
+            let start_idx = NodeIndex::new(*s);
+            let goal_idx = NodeIndex::new(*t);
+            let result = astar(
+                &subgraph,
+                start_idx,
+                |finish| finish == goal_idx,
+                |e| *e.weight(),
+                |_| 0, // zero heuristic → pure Dijkstra
+            );
+            if result.is_none() {
+                println!(
+                    "no path from {} to {}",
+                    self.index_to_waypoint[s], self.index_to_waypoint[t]
+                );
+                final_result = false;
+            }
+        }
+        final_result
+    }
+}
