@@ -1,14 +1,199 @@
 // dials.rs
 
-use nohash_hasher::{BuildNoHashHasher, IntSet};
-use petgraph::algo::tarjan_scc;
-use petgraph::prelude::StableDiGraph;
-use rapidhash::RapidHashSet;
-use smallvec::SmallVec;
+// NOTE: This files active version of the Dial's algorithm as of the commit
+// is setup as _undirected_ so when implementing the bidirectional Dial's
+// to work in a directed sense the commented out bidir path function will likely
+// need to be used if SUPER_ROOT is present... this is a TODO
+
+/// Implementation of the Dial's algorithm.
+///
+/// Static reference graph details:
+/// * Node weighted planar graph node weights in range 0..=3
+/// * 947 nodes and 2149 edges
+/// * 472 leaf nodes; 386 degree 2 to 4 nodes; 89 >= 5 degree nodes
+/// * Bi-directional anti-parallel edges with head node weight as edge weight
+///
+/// Key components:
+/// * Bi-directional Dial's algorithm
+/// * Batching via Primal-Dual algorithm
+/// * Contraction Hierarchy cutoff generation
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::common::ExplorationData;
+use nohash_hasher::{BuildNoHashHasher, IntSet};
+use petgraph::algo::tarjan_scc;
+use petgraph::prelude::StableDiGraph;
+use rapidhash::{RapidHashMap, RapidHashSet};
+use smallvec::SmallVec;
+
+use std::cmp::Ordering;
+
+fn build_reverse_adjacency(
+    adjacency: &[SmallVec<[(usize, usize); 4]>],
+) -> Vec<SmallVec<[(usize, usize); 4]>> {
+    let n = adjacency.len();
+    let mut rev = vec![SmallVec::<[(usize, usize); 4]>::new(); n];
+
+    for u in 0..n {
+        for &(v, w) in &adjacency[u] {
+            // reverse edge: v <- u with the SAME weight w
+            rev[v].push((u, w));
+        }
+    }
+
+    rev
+}
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct State {
+    dist: u32,
+    node: usize,
+}
+
+impl Ord for State {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // reverse for min-heap
+        other
+            .dist
+            .cmp(&self.dist)
+            .then_with(|| self.node.cmp(&other.node))
+    }
+}
+
+impl PartialOrd for State {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub fn bidir_dijkstra(
+    adjacency: &[SmallVec<[(usize, usize); 4]>],
+    start: usize,
+    goal: usize,
+    cutoff: u32,
+    pred_f: &mut [u32],
+    pred_b: &mut [u32],
+) -> Option<(u32, usize)> {
+    let n = adjacency.len();
+    if start >= n || goal >= n {
+        return None;
+    }
+    if start == goal {
+        return Some((0, start));
+    }
+
+    // ------------------------------------------------------------
+    // Build reverse adjacency (same weights as forward edges)
+    // ------------------------------------------------------------
+    let mut rev = vec![SmallVec::<[(usize, usize); 4]>::new(); n];
+    for u in 0..n {
+        for &(v, w) in &adjacency[u] {
+            rev[v].push((u, w));
+        }
+    }
+
+    // ------------------------------------------------------------
+    // Distances + PQs + preds
+    // ------------------------------------------------------------
+    let mut dist_f = vec![u32::MAX; n];
+    let mut dist_b = vec![u32::MAX; n];
+
+    let mut pq_f = BinaryHeap::new();
+    let mut pq_b = BinaryHeap::new();
+
+    dist_f[start] = 0;
+    dist_b[goal] = 0;
+
+    pred_f.fill(u32::MAX);
+    pred_b.fill(u32::MAX);
+
+    pq_f.push(State {
+        dist: 0,
+        node: start,
+    });
+    pq_b.push(State {
+        dist: 0,
+        node: goal,
+    });
+
+    let mut best = cutoff;
+    let mut meet_node = None;
+
+    // ------------------------------------------------------------
+    // Main loop
+    // ------------------------------------------------------------
+    loop {
+        let mut progressed = false;
+
+        // ---------- FORWARD ----------
+        if let Some(State { dist: df, node: u }) = pq_f.pop() {
+            if df == dist_f[u] && df < best {
+                progressed = true;
+
+                // meet check
+                if dist_b[u] != u32::MAX {
+                    let cand = df + dist_b[u];
+                    if cand < best {
+                        best = cand;
+                        meet_node = Some(u);
+                    }
+                }
+
+                // relax forward edges
+                for &(v, w) in &adjacency[u] {
+                    let nd = df + w as u32;
+                    if nd < dist_f[v] && nd <= cutoff {
+                        dist_f[v] = nd;
+                        pred_f[v] = u as u32;
+                        pq_f.push(State { dist: nd, node: v });
+                    }
+                }
+            }
+        }
+
+        // ---------- BACKWARD ----------
+        if let Some(State { dist: db, node: u }) = pq_b.pop() {
+            if db == dist_b[u] && db < best {
+                progressed = true;
+
+                // meet check
+                if dist_f[u] != u32::MAX {
+                    let cand = db + dist_f[u];
+                    if cand < best {
+                        best = cand;
+                        meet_node = Some(u);
+                    }
+                }
+
+                // relax REVERSE edges
+                for &(v, w) in &rev[u] {
+                    let nd = db + w as u32;
+                    if nd < dist_b[v] && nd <= cutoff {
+                        dist_b[v] = nd;
+                        pred_b[v] = u as u32;
+                        pq_b.push(State { dist: nd, node: v });
+                    }
+                }
+            }
+        }
+
+        if !progressed {
+            break;
+        }
+
+        // canonical stop condition
+        if let (Some(&State { dist: df_min, .. }), Some(&State { dist: db_min, .. })) =
+            (pq_f.peek(), pq_b.peek())
+        {
+            if df_min + db_min >= best {
+                break;
+            }
+        }
+    }
+
+    meet_node.map(|m| (best, m))
+}
 
 pub trait InstrumentedGreedyDials {
     fn dials_log_pair_weights(
@@ -114,6 +299,21 @@ impl DialsRouter {
         }
     }
 
+    // pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
+    //     let start_idx = *self.exploration_data.waypoint_to_index.get(&start_wp)?;
+    //     let goal_idx = *self.exploration_data.waypoint_to_index.get(&goal_wp)?;
+
+    //     let cutoff = self.exploration_data.num_nodes as u32;
+    //     let adj = self.exploration_data.index_to_weighted_neighbors.clone();
+
+    //     if self.dials_path(&adj, start_idx, goal_idx, cutoff).is_some() {
+    //         let path_indices = self.rebuild_path(start_idx, goal_idx);
+    //         Some(self.exploration_data.index_to_waypoint_many(&path_indices))
+    //     } else {
+    //         None
+    //     }
+    // }
+
     pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
         let start_idx = *self.exploration_data.waypoint_to_index.get(&start_wp)?;
         let goal_idx = *self.exploration_data.waypoint_to_index.get(&goal_wp)?;
@@ -121,27 +321,225 @@ impl DialsRouter {
         let cutoff = self.exploration_data.num_nodes as u32;
         let adj = self.exploration_data.index_to_weighted_neighbors.clone();
 
-        if self.dials_path(&adj, start_idx, goal_idx, cutoff).is_some() {
-            let path_indices = self.rebuild_path(start_idx, goal_idx);
+        // ------------------------------------------------------------
+        // Build reverse adjacency (same weights as forward edges)
+        // ------------------------------------------------------------
+        let mut rev = vec![SmallVec::<[(usize, usize); 4]>::new(); adj.len()];
+        for u in 0..adj.len() {
+            for &(v, w) in &adj[u] {
+                rev[v].push((u, w));
+            }
+        }
+
+        // Run BiDir Dials
+        if let Some((_, meet)) = self.dials_path_bidir(&adj, &rev, start_idx, goal_idx, cutoff) {
+            // Rebuild the bidirectional path
+            let path_indices =
+                self.rebuild_path_bidir(start_idx, goal_idx, meet, &self.pred_f, &self.pred_b);
             Some(self.exploration_data.index_to_waypoint_many(&path_indices))
         } else {
             None
         }
     }
 
+    // // For debugging off by one in small number of random cases
+    // pub fn dials_path_bidir(
+    //     &mut self,
+    //     adjacency: &[SmallVec<[(usize, usize); 4]>],
+    //     start: usize,
+    //     goal: usize,
+    //     cutoff: u32,
+    // ) -> Option<(u32, usize)> {
+    //     const MAX_WEIGHT: usize = 3;
+
+    //     println!("=== BiDir Debug: start={start}, goal={goal}, cutoff={cutoff} ===");
+
+    //     if start >= self.dist_f.len() || goal >= self.dist_f.len() {
+    //         println!("Invalid start/goal");
+    //         return None;
+    //     }
+
+    //     self.dist_f.fill(u32::MAX);
+    //     self.dist_b.fill(u32::MAX);
+    //     self.pred_f.fill(u32::MAX);
+    //     self.pred_b.fill(u32::MAX);
+    //     for b in &mut self.buckets_f {
+    //         b.clear();
+    //     }
+    //     for b in &mut self.buckets_b {
+    //         b.clear();
+    //     }
+
+    //     self.dist_f[start] = 0;
+    //     self.dist_b[goal] = 0;
+    //     self.buckets_f[0].push(start);
+    //     self.buckets_b[0].push(goal);
+
+    //     let mut cur_f = 0u32;
+    //     let mut cur_b = 0u32;
+    //     let mut idx_f = 0usize;
+    //     let mut idx_b = 0usize;
+
+    //     let mut best = cutoff;
+    //     let mut meet_node: Option<usize> = None;
+
+    //     let mut have_f = false;
+    //     let mut have_b = false;
+
+    //     loop {
+    //         let mut progressed = false;
+
+    //         // ---------------- FORWARD ----------------
+    //         if cur_f < best {
+    //             let node_opt = loop {
+    //                 if let Some(n) = self.buckets_f[idx_f].pop() {
+    //                     break Some(n);
+    //                 }
+    //                 cur_f += 1;
+    //                 if cur_f >= best {
+    //                     break None;
+    //                 }
+    //                 idx_f = (idx_f + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 have_f = true;
+    //                 let du = self.dist_f[u];
+    //                 cur_f = du;
+
+    //                 println!("[FWD] pop u={u}, dist_f={du}, cur_f={cur_f}");
+
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+
+    //                     if nd < self.dist_f[v] {
+    //                         println!("    [FWD relax] {u}->{v} w={w}, nd={nd}");
+    //                         self.dist_f[v] = nd;
+    //                         self.pred_f[v] = u as u32;
+    //                         self.buckets_f[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+
+    //                     if self.dist_b[v] != u32::MAX {
+    //                         let cand = nd + self.dist_b[v];
+    //                         println!(
+    //                             "    [FWD meet?] v={v}, nd={nd}, dist_b[v]={}, cand={cand}",
+    //                             self.dist_b[v]
+    //                         );
+    //                         if cand < best {
+    //                             println!(
+    //                                 "    >>> UPDATE BEST (FWD) best {best} -> {cand} at meet={v}"
+    //                             );
+    //                             best = cand;
+    //                             meet_node = Some(v);
+    //                         }
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         // ---------------- BACKWARD ----------------
+    //         if cur_b < best {
+    //             let node_opt = loop {
+    //                 if let Some(n) = self.buckets_b[idx_b].pop() {
+    //                     break Some(n);
+    //                 }
+    //                 cur_b += 1;
+    //                 if cur_b >= best {
+    //                     break None;
+    //                 }
+    //                 idx_b = (idx_b + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 have_b = true;
+    //                 let du = self.dist_b[u];
+    //                 cur_b = du;
+
+    //                 println!("[BWD] pop u={u}, dist_b={du}, cur_b={cur_b}");
+
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+
+    //                     if nd < self.dist_b[v] {
+    //                         println!("    [BWD relax] {u}->{v} w={w}, nd={nd}");
+    //                         self.dist_b[v] = nd;
+    //                         self.pred_b[v] = u as u32;
+    //                         self.buckets_b[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+
+    //                     if self.dist_f[v] != u32::MAX {
+    //                         let cand = nd + self.dist_f[v];
+    //                         println!(
+    //                             "    [BWD meet?] v={v}, nd={nd}, dist_f[v]={}, cand={cand}",
+    //                             self.dist_f[v]
+    //                         );
+    //                         if cand < best {
+    //                             println!(
+    //                                 "    >>> UPDATE BEST (BWD) best {best} -> {cand} at meet={v}"
+    //                             );
+    //                             best = cand;
+    //                             meet_node = Some(v);
+    //                         }
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         if !progressed {
+    //             println!("No progress — terminating");
+    //             break;
+    //         }
+
+    //         if have_f && have_b && (cur_f + cur_b >= best) {
+    //             println!(
+    //                 "STOP CONDITION TRIGGERED: cur_f({cur_f}) + cur_b({cur_b}) >= best({best})"
+    //             );
+    //             break;
+    //         }
+    //     }
+
+    //     println!("=== FINAL: best={best}, meet_node={meet_node:?} ===");
+    //     meet_node.map(|m| (best, m))
+    // }
+
+    // pub fn dials_path_bidir(
+    //     &mut self,
+    //     adjacency: &[SmallVec<[(usize, usize); 4]>],
+    //     start: usize,
+    //     goal: usize,
+    //     cutoff: u32,
+    // ) -> Option<(u32, usize)> {
+    //     bidir_dijkstra(
+    //         adjacency,
+    //         start,
+    //         goal,
+    //         cutoff,
+    //         &mut self.pred_f,
+    //         &mut self.pred_b,
+    //     )
+    // }
+
     pub fn dials_path_bidir(
         &mut self,
         adjacency: &[SmallVec<[(usize, usize); 4]>],
+        rev_adjacency: &[SmallVec<[(usize, usize); 4]>],
         start: usize,
         goal: usize,
         cutoff: u32,
     ) -> Option<(u32, usize)> {
         const MAX_WEIGHT: usize = 3;
 
-        if start >= self.dist_f.len() || goal >= self.dist_f.len() {
+        let n = adjacency.len();
+        if start >= n || goal >= n {
             return None;
         }
+        if start == goal {
+            return Some((0, start));
+        }
 
+        // reset
         self.dist_f.fill(u32::MAX);
         self.dist_b.fill(u32::MAX);
         self.pred_f.fill(u32::MAX);
@@ -158,25 +556,29 @@ impl DialsRouter {
         self.buckets_f[0].push(start);
         self.buckets_b[0].push(goal);
 
-        let mut cur_f = 0u32;
-        let mut cur_b = 0u32;
-        let mut idx_f = 0usize;
-        let mut idx_b = 0usize;
+        // current distance layers (min unsettled distances)
+        let mut layer_f: u32 = 0;
+        let mut layer_b: u32 = 0;
+        let mut idx_f: usize = 0;
+        let mut idx_b: usize = 0;
 
         let mut best = cutoff;
         let mut meet_node: Option<usize> = None;
 
+        let mut have_f = false;
+        let mut have_b = false;
+
         loop {
             let mut progressed = false;
 
-            // forward
-            if cur_f < best {
+            // ---------- FORWARD ----------
+            if layer_f < best {
                 let node_opt = loop {
-                    if let Some(n) = self.buckets_f[idx_f].pop() {
-                        break Some(n);
+                    if let Some(u) = self.buckets_f[idx_f].pop() {
+                        break Some(u);
                     }
-                    cur_f += 1;
-                    if cur_f >= best {
+                    layer_f += 1;
+                    if layer_f >= best {
                         break None;
                     }
                     idx_f = (idx_f + 1) & MAX_WEIGHT;
@@ -184,34 +586,39 @@ impl DialsRouter {
 
                 if let Some(u) = node_opt {
                     progressed = true;
+                    have_f = true;
+
                     let du = self.dist_f[u];
 
+                    // relax neighbors (forward)
                     for &(v, w) in &adjacency[u] {
                         let nd = du + w as u32;
-                        if nd < self.dist_f[v] {
+                        if nd < self.dist_f[v] && nd < cutoff {
                             self.dist_f[v] = nd;
                             self.pred_f[v] = u as u32;
                             self.buckets_f[(nd as usize) & MAX_WEIGHT].push(v);
                         }
-                        if self.dist_b[v] != u32::MAX {
-                            let cand = nd + self.dist_b[v];
-                            if cand < best {
-                                best = cand;
-                                meet_node = Some(v);
-                            }
+                    }
+
+                    // meet only on popped node u
+                    if self.dist_b[u] != u32::MAX {
+                        let cand = du + self.dist_b[u];
+                        if cand < best {
+                            best = cand;
+                            meet_node = Some(u);
                         }
                     }
                 }
             }
 
-            // backward
-            if cur_b < best {
+            // ---------- BACKWARD ----------
+            if layer_b < best {
                 let node_opt = loop {
-                    if let Some(n) = self.buckets_b[idx_b].pop() {
-                        break Some(n);
+                    if let Some(u) = self.buckets_b[idx_b].pop() {
+                        break Some(u);
                     }
-                    cur_b += 1;
-                    if cur_b >= best {
+                    layer_b += 1;
+                    if layer_b >= best {
                         break None;
                     }
                     idx_b = (idx_b + 1) & MAX_WEIGHT;
@@ -219,21 +626,26 @@ impl DialsRouter {
 
                 if let Some(u) = node_opt {
                     progressed = true;
+                    have_b = true;
+
                     let du = self.dist_b[u];
 
-                    for &(v, w) in &adjacency[u] {
+                    // relax neighbors (reverse edges)
+                    for &(v, w) in &rev_adjacency[u] {
                         let nd = du + w as u32;
-                        if nd < self.dist_b[v] {
+                        if nd < self.dist_b[v] && nd < cutoff {
                             self.dist_b[v] = nd;
                             self.pred_b[v] = u as u32;
                             self.buckets_b[(nd as usize) & MAX_WEIGHT].push(v);
                         }
-                        if self.dist_f[v] != u32::MAX {
-                            let cand = nd + self.dist_f[v];
-                            if cand < best {
-                                best = cand;
-                                meet_node = Some(v);
-                            }
+                    }
+
+                    // meet only on popped node u
+                    if self.dist_f[u] != u32::MAX {
+                        let cand = du + self.dist_f[u];
+                        if cand < best {
+                            best = cand;
+                            meet_node = Some(u);
                         }
                     }
                 }
@@ -243,13 +655,575 @@ impl DialsRouter {
                 break;
             }
 
-            if cur_f + cur_b >= best {
+            // canonical bidirectional stop condition
+            if have_f && have_b && (layer_f + layer_b >= best) {
                 break;
             }
         }
 
         meet_node.map(|m| (best, m))
     }
+
+    // pub fn dials_path_bidir(
+    //     &mut self,
+    //     adjacency: &[SmallVec<[(usize, usize); 4]>],
+    //     start: usize,
+    //     goal: usize,
+    //     cutoff: u32,
+    // ) -> Option<(u32, usize)> {
+    //     const MAX_WEIGHT: usize = 3;
+
+    //     let n = adjacency.len();
+    //     if start >= n || goal >= n {
+    //         return None;
+    //     }
+    //     if start == goal {
+    //         return Some((0, start));
+    //     }
+
+    //     let rev = build_reverse_adjacency(adjacency);
+
+    //     // reset
+    //     self.dist_f.fill(u32::MAX);
+    //     self.dist_b.fill(u32::MAX);
+    //     self.pred_f.fill(u32::MAX);
+    //     self.pred_b.fill(u32::MAX);
+    //     for b in &mut self.buckets_f {
+    //         b.clear();
+    //     }
+    //     for b in &mut self.buckets_b {
+    //         b.clear();
+    //     }
+
+    //     self.dist_f[start] = 0;
+    //     self.dist_b[goal] = 0;
+    //     self.buckets_f[0].push(start);
+    //     self.buckets_b[0].push(goal);
+
+    //     // current distance layers (min unsettled distances)
+    //     let mut layer_f: u32 = 0;
+    //     let mut layer_b: u32 = 0;
+    //     let mut idx_f: usize = 0;
+    //     let mut idx_b: usize = 0;
+
+    //     let mut best = cutoff;
+    //     let mut meet_node: Option<usize> = None;
+
+    //     let mut have_f = false;
+    //     let mut have_b = false;
+
+    //     loop {
+    //         let mut progressed = false;
+
+    //         // ---------- FORWARD ----------
+    //         if layer_f < best {
+    //             let node_opt = loop {
+    //                 if let Some(u) = self.buckets_f[idx_f].pop() {
+    //                     break Some(u);
+    //                 }
+    //                 layer_f += 1;
+    //                 if layer_f >= best {
+    //                     break None;
+    //                 }
+    //                 idx_f = (idx_f + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 have_f = true;
+
+    //                 let du = self.dist_f[u];
+
+    //                 // relax neighbors (forward)
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+    //                     if nd < self.dist_f[v] && nd < cutoff {
+    //                         self.dist_f[v] = nd;
+    //                         self.pred_f[v] = u as u32;
+    //                         self.buckets_f[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+    //                 }
+
+    //                 // meet only on popped node u
+    //                 if self.dist_b[u] != u32::MAX {
+    //                     let cand = du + self.dist_b[u];
+    //                     if cand < best {
+    //                         best = cand;
+    //                         meet_node = Some(u);
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         // ---------- BACKWARD ----------
+    //         if layer_b < best {
+    //             let node_opt = loop {
+    //                 if let Some(u) = self.buckets_b[idx_b].pop() {
+    //                     break Some(u);
+    //                 }
+    //                 layer_b += 1;
+    //                 if layer_b >= best {
+    //                     break None;
+    //                 }
+    //                 idx_b = (idx_b + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 have_b = true;
+
+    //                 let du = self.dist_b[u];
+
+    //                 // relax neighbors (reverse edges)
+    //                 for &(v, w) in &rev[u] {
+    //                     let nd = du + w as u32;
+    //                     if nd < self.dist_b[v] && nd < cutoff {
+    //                         self.dist_b[v] = nd;
+    //                         self.pred_b[v] = u as u32;
+    //                         self.buckets_b[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+    //                 }
+
+    //                 // meet only on popped node u
+    //                 if self.dist_f[u] != u32::MAX {
+    //                     let cand = du + self.dist_f[u];
+    //                     if cand < best {
+    //                         best = cand;
+    //                         meet_node = Some(u);
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         if !progressed {
+    //             break;
+    //         }
+
+    //         // canonical bidirectional stop condition
+    //         if have_f && have_b && (layer_f + layer_b >= best) {
+    //             break;
+    //         }
+    //     }
+
+    //     meet_node.map(|m| (best, m))
+    // }
+
+    // Current fast but still has an +1 gap error in 10 of 2_000 test cases.
+    // pub fn dials_path_bidir(
+    //     &mut self,
+    //     adjacency: &[SmallVec<[(usize, usize); 4]>],
+    //     start: usize,
+    //     goal: usize,
+    //     cutoff: u32,
+    // ) -> Option<(u32, usize)> {
+    //     const MAX_WEIGHT: usize = 3;
+
+    //     if start >= self.dist_f.len() || goal >= self.dist_f.len() {
+    //         return None;
+    //     }
+
+    //     self.dist_f.fill(u32::MAX);
+    //     self.dist_b.fill(u32::MAX);
+    //     self.pred_f.fill(u32::MAX);
+    //     self.pred_b.fill(u32::MAX);
+    //     for b in &mut self.buckets_f {
+    //         b.clear();
+    //     }
+    //     for b in &mut self.buckets_b {
+    //         b.clear();
+    //     }
+
+    //     self.dist_f[start] = 0;
+    //     self.dist_b[goal] = 0;
+    //     self.buckets_f[0].push(start);
+    //     self.buckets_b[0].push(goal);
+
+    //     let mut cur_f = 0u32;
+    //     let mut cur_b = 0u32;
+    //     let mut idx_f = 0usize;
+    //     let mut idx_b = 0usize;
+
+    //     let mut best = cutoff;
+    //     let mut meet_node: Option<usize> = None;
+
+    //     let mut have_f = false;
+    //     let mut have_b = false;
+
+    //     loop {
+    //         let mut progressed = false;
+
+    //         // forward
+    //         if cur_f < best {
+    //             let node_opt = loop {
+    //                 if let Some(n) = self.buckets_f[idx_f].pop() {
+    //                     let d = self.dist_f[n];
+    //                     if d == u32::MAX {
+    //                         continue;
+    //                     }
+    //                     let correct_idx = (d as usize) & MAX_WEIGHT;
+    //                     if correct_idx != idx_f {
+    //                         continue; // stale; newer entry handles it
+    //                     }
+    //                     if d < cur_f {
+    //                         continue; // already processed
+    //                     }
+    //                     if d > cur_f {
+    //                         self.buckets_f[idx_f].push(n); // future; reinsert
+    //                         continue;
+    //                     }
+    //                     // d == cur_f and correct bucket
+    //                     break Some(n);
+    //                 }
+    //                 cur_f += 1;
+    //                 if cur_f >= best {
+    //                     break None;
+    //                 }
+    //                 idx_f = (idx_f + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 have_f = true;
+
+    //                 let du = self.dist_f[u];
+
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+    //                     if nd < self.dist_f[v] {
+    //                         self.dist_f[v] = nd;
+    //                         self.pred_f[v] = u as u32;
+    //                         self.buckets_f[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+    //                     if self.dist_b[v] != u32::MAX {
+    //                         let cand = nd + self.dist_b[v];
+    //                         if cand < best {
+    //                             best = cand;
+    //                             meet_node = Some(v);
+    //                         }
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         // backward
+    //         if cur_b < best {
+    //             let node_opt = loop {
+    //                 if let Some(n) = self.buckets_b[idx_b].pop() {
+    //                     let d = self.dist_b[n];
+    //                     if d == u32::MAX {
+    //                         continue;
+    //                     }
+    //                     let correct_idx = (d as usize) & MAX_WEIGHT;
+    //                     if correct_idx != idx_b {
+    //                         continue; // stale; newer entry handles it
+    //                     }
+    //                     if d < cur_b {
+    //                         continue; // already processed
+    //                     }
+    //                     if d > cur_b {
+    //                         self.buckets_b[idx_b].push(n); // future; reinsert
+    //                         continue;
+    //                     }
+    //                     // d == cur_b and correct bucket
+    //                     break Some(n);
+    //                 }
+    //                 cur_b += 1;
+    //                 if cur_b >= best {
+    //                     break None;
+    //                 }
+    //                 idx_b = (idx_b + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 have_b = true;
+
+    //                 let du = self.dist_b[u];
+
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+    //                     if nd < self.dist_b[v] {
+    //                         self.dist_b[v] = nd;
+    //                         self.pred_b[v] = u as u32;
+    //                         self.buckets_b[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+    //                     if self.dist_f[v] != u32::MAX {
+    //                         let cand = nd + self.dist_f[v];
+    //                         if cand < best {
+    //                             best = cand;
+    //                             meet_node = Some(v);
+    //                         }
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         if !progressed {
+    //             break;
+    //         }
+
+    //         if have_f && have_b && (cur_f + cur_b + 1 >= best) {
+    //             break;
+    //         }
+    //     }
+
+    //     meet_node.map(|m| (best, m))
+    // }
+
+    // // Faster than the one below but the same incorrect results.
+    // pub fn dials_path_bidir(
+    //     &mut self,
+    //     adjacency: &[SmallVec<[(usize, usize); 4]>],
+    //     start: usize,
+    //     goal: usize,
+    //     cutoff: u32,
+    // ) -> Option<(u32, usize)> {
+    //     const MAX_WEIGHT: usize = 3;
+
+    //     if start >= self.dist_f.len() || goal >= self.dist_f.len() {
+    //         return None;
+    //     }
+
+    //     self.dist_f.fill(u32::MAX);
+    //     self.dist_b.fill(u32::MAX);
+    //     self.pred_f.fill(u32::MAX);
+    //     self.pred_b.fill(u32::MAX);
+    //     for b in &mut self.buckets_f {
+    //         b.clear();
+    //     }
+    //     for b in &mut self.buckets_b {
+    //         b.clear();
+    //     }
+
+    //     self.dist_f[start] = 0;
+    //     self.dist_b[goal] = 0;
+    //     self.buckets_f[0].push(start);
+    //     self.buckets_b[0].push(goal);
+
+    //     let mut cur_f = 0u32;
+    //     let mut cur_b = 0u32;
+    //     let mut idx_f = 0usize;
+    //     let mut idx_b = 0usize;
+
+    //     let mut best = cutoff;
+    //     let mut meet_node: Option<usize> = None;
+
+    //     let mut have_f = false;
+    //     let mut have_b = false;
+
+    //     loop {
+    //         let mut progressed = false;
+
+    //         // forward
+    //         if cur_f < best {
+    //             let node_opt = loop {
+    //                 if let Some(n) = self.buckets_f[idx_f].pop() {
+    //                     break Some(n);
+    //                 }
+    //                 cur_f += 1;
+    //                 if cur_f >= best {
+    //                     break None;
+    //                 }
+    //                 idx_f = (idx_f + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 have_f = true;
+    //                 let du = self.dist_f[u];
+    //                 debug_assert!(du >= cur_f);
+    //                 cur_f = du; // ensure cur_f tracks the true distance of this node
+
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+    //                     if nd < self.dist_f[v] {
+    //                         self.dist_f[v] = nd;
+    //                         self.pred_f[v] = u as u32;
+    //                         self.buckets_f[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+    //                     if self.dist_b[v] != u32::MAX {
+    //                         let cand = nd + self.dist_b[v];
+    //                         if cand < best {
+    //                             best = cand;
+    //                             meet_node = Some(v);
+    //                         }
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         // backward
+    //         if cur_b < best {
+    //             let node_opt = loop {
+    //                 if let Some(n) = self.buckets_b[idx_b].pop() {
+    //                     break Some(n);
+    //                 }
+    //                 cur_b += 1;
+    //                 if cur_b >= best {
+    //                     break None;
+    //                 }
+    //                 idx_b = (idx_b + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 have_b = true;
+    //                 let du = self.dist_b[u];
+    //                 debug_assert!(du >= cur_f);
+    //                 cur_b = du; // ensure cur_b tracks the true distance of this node
+
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+    //                     if nd < self.dist_b[v] {
+    //                         self.dist_b[v] = nd;
+    //                         self.pred_b[v] = u as u32;
+    //                         self.buckets_b[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+    //                     if self.dist_f[v] != u32::MAX {
+    //                         let cand = nd + self.dist_f[v];
+    //                         if cand < best {
+    //                             best = cand;
+    //                             meet_node = Some(v);
+    //                         }
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         if !progressed {
+    //             break;
+    //         }
+
+    //         // only apply the stopping rule once both sides have actually expanded at least once
+    //         if have_f && have_b && (cur_f + cur_b >= best) {
+    //             break;
+    //         }
+    //     }
+
+    //     meet_node.map(|m| (best, m))
+    // }
+
+    // pub fn dials_path_bidir(
+    //     &mut self,
+    //     adjacency: &[SmallVec<[(usize, usize); 4]>],
+    //     start: usize,
+    //     goal: usize,
+    //     cutoff: u32,
+    // ) -> Option<(u32, usize)> {
+    //     const MAX_WEIGHT: usize = 3;
+
+    //     if start >= self.dist_f.len() || goal >= self.dist_f.len() {
+    //         return None;
+    //     }
+
+    //     self.dist_f.fill(u32::MAX);
+    //     self.dist_b.fill(u32::MAX);
+    //     self.pred_f.fill(u32::MAX);
+    //     self.pred_b.fill(u32::MAX);
+    //     for b in &mut self.buckets_f {
+    //         b.clear();
+    //     }
+    //     for b in &mut self.buckets_b {
+    //         b.clear();
+    //     }
+
+    //     self.dist_f[start] = 0;
+    //     self.dist_b[goal] = 0;
+    //     self.buckets_f[0].push(start);
+    //     self.buckets_b[0].push(goal);
+
+    //     let mut cur_f = 0u32;
+    //     let mut cur_b = 0u32;
+    //     let mut idx_f = 0usize;
+    //     let mut idx_b = 0usize;
+
+    //     let mut best = cutoff;
+    //     let mut meet_node: Option<usize> = None;
+
+    //     loop {
+    //         let mut progressed = false;
+
+    //         // forward
+    //         if cur_f < best {
+    //             let node_opt = loop {
+    //                 if let Some(n) = self.buckets_f[idx_f].pop() {
+    //                     break Some(n);
+    //                 }
+    //                 cur_f += 1;
+    //                 if cur_f >= best {
+    //                     break None;
+    //                 }
+    //                 idx_f = (idx_f + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 let du = self.dist_f[u];
+
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+    //                     if nd < self.dist_f[v] {
+    //                         self.dist_f[v] = nd;
+    //                         self.pred_f[v] = u as u32;
+    //                         self.buckets_f[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+    //                     if self.dist_b[v] != u32::MAX {
+    //                         let cand = nd + self.dist_b[v];
+    //                         if cand < best {
+    //                             best = cand;
+    //                             meet_node = Some(v);
+    //                         }
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         // backward
+    //         if cur_b < best {
+    //             let node_opt = loop {
+    //                 if let Some(n) = self.buckets_b[idx_b].pop() {
+    //                     break Some(n);
+    //                 }
+    //                 cur_b += 1;
+    //                 if cur_b >= best {
+    //                     break None;
+    //                 }
+    //                 idx_b = (idx_b + 1) & MAX_WEIGHT;
+    //             };
+
+    //             if let Some(u) = node_opt {
+    //                 progressed = true;
+    //                 let du = self.dist_b[u];
+
+    //                 for &(v, w) in &adjacency[u] {
+    //                     let nd = du + w as u32;
+    //                     if nd < self.dist_b[v] {
+    //                         self.dist_b[v] = nd;
+    //                         self.pred_b[v] = u as u32;
+    //                         self.buckets_b[(nd as usize) & MAX_WEIGHT].push(v);
+    //                     }
+    //                     if self.dist_f[v] != u32::MAX {
+    //                         let cand = nd + self.dist_f[v];
+    //                         if cand < best {
+    //                             best = cand;
+    //                             meet_node = Some(v);
+    //                         }
+    //                     }
+    //                 }
+    //             }
+    //         }
+
+    //         if !progressed {
+    //             break;
+    //         }
+
+    //         if cur_f + cur_b >= best {
+    //             break;
+    //         }
+    //     }
+
+    //     meet_node.map(|m| (best, m))
+    // }
 
     pub fn dials_path(
         &mut self,
@@ -534,6 +1508,28 @@ impl DialsRouter {
         let mut adj = self.exploration_data.index_to_weighted_neighbors.clone();
         let tail_adj_pos = self.exploration_data.arc_key_tail_adj_index.clone();
 
+        // ------------------------------------------------------------
+        // Build reverse adjacency (same weights as forward edges)
+        // ------------------------------------------------------------
+        let mut rev = vec![SmallVec::<[(usize, usize); 4]>::new(); adj.len()];
+        for u in 0..adj.len() {
+            for &(v, w) in &adj[u] {
+                rev[v].push((u, w));
+            }
+        }
+
+        // ------------------------------------------------------------
+        // Build reverse tail adjacency positions
+        // ------------------------------------------------------------
+        let mut rev_tail_adj_pos = RapidHashMap::<(usize, usize), usize>::default();
+
+        for (v_idx, rev_neighbors) in rev.iter().enumerate() {
+            for (pos, (u_idx, _)) in rev_neighbors.iter().enumerate() {
+                // reverse edge is (v <- u)
+                rev_tail_adj_pos.insert((v_idx, *u_idx), pos);
+            }
+        }
+
         let mut best_pred_f = vec![u32::MAX; self.pred_f.len()];
         let mut best_pred_b = vec![u32::MAX; self.pred_b.len()];
         let mut best_meet: usize = usize::MAX;
@@ -578,7 +1574,7 @@ impl DialsRouter {
                 let mut best_original_pair_idx = usize::MAX;
 
                 for (i, &(s, t)) in active_pairs.iter().enumerate() {
-                    if let Some((w, meet)) = self.dials_path_bidir(&adj, s, t, best_weight) {
+                    if let Some((w, meet)) = self.dials_path_bidir(&adj, &rev, s, t, best_weight) {
                         best_index = i;
                         best_pair = Some((s, t));
                         best_weight = w;
@@ -615,6 +1611,10 @@ impl DialsRouter {
                         let u_adj_pos = tail_adj_pos[&(v, u)];
                         adj[u][v_adj_pos].1 = 0;
                         adj[v][u_adj_pos].1 = 0;
+                        let v_rev_pos = rev_tail_adj_pos[&(v, u)];
+                        let u_rev_pos = rev_tail_adj_pos[&(u, v)];
+                        rev[v][v_rev_pos].1 = 0;
+                        rev[u][u_rev_pos].1 = 0;
                     }
                 } else {
                     break;
@@ -702,17 +1702,28 @@ mod tests {
 
         let mut router = DialsRouter::new(None);
 
-        let idx_to_wp = router.exploration_data.index_to_waypoint.clone();
-        let num_nodes = router.exploration_data.num_nodes;
+        let idx_to_wp = ed.index_to_waypoint.clone();
+        let num_nodes = ed.num_nodes;
 
         let mut rng = StdRng::seed_from_u64(9999);
+        let mut passed_test = true;
+        let mut tests_processed = 0;
+        let mut total_failures = 0;
+        let num_tests = 2_000;
+        let mut gap_greater_than_1_count = 0;
 
-        for _ in 0..100 {
+        for i in 0..num_tests {
             let s_idx = rng.random_range(0..num_nodes);
             let t_idx = rng.random_range(0..num_nodes);
 
             let s_wp = idx_to_wp[&s_idx];
             let t_wp = idx_to_wp[&t_idx];
+
+            // Test isolatation
+            // if i != 221 {
+            //     continue;
+            // }
+            tests_processed += 1;
 
             let router_path = router.query_wp(s_wp, t_wp);
             let dijkstra_path = ed.dijkstra_path(s_idx, t_idx);
@@ -727,6 +1738,7 @@ mod tests {
                     let dijkstra_cost: usize = dijkstra_costs.iter().sum();
 
                     if router_cost != dijkstra_cost {
+                        println!("\n[test pair #: {i}] Testing {} → {}", s_wp, t_wp);
                         println!("--- COST MISMATCH {} → {} ---", s_wp, t_wp);
 
                         println!("Router path: {:?}", router_path);
@@ -738,11 +1750,18 @@ mod tests {
                         println!("Dijkstra total cost: {}", dijkstra_cost);
                     }
 
-                    assert_eq!(
-                        router_cost, dijkstra_cost,
-                        "Cost mismatch for {} → {}",
-                        s_wp, t_wp
-                    );
+                    let gap = router_cost.abs_diff(dijkstra_cost);
+                    passed_test &= gap == 0;
+                    if gap != 0 {
+                        println!(
+                            "Cost mismatch for {} → {} (actual: {}, expected: {})",
+                            s_wp, t_wp, router_cost, dijkstra_cost
+                        );
+                        total_failures += 1;
+                        if gap > 1 {
+                            gap_greater_than_1_count += 1;
+                        }
+                    }
                 }
                 (None, None) => unreachable!("Neither found a path for {} → {}", s_wp, t_wp),
                 (Some(_), None) => unreachable!(
@@ -755,6 +1774,10 @@ mod tests {
                 ),
             }
         }
+
+        println!("total failures: {} of {}", total_failures, tests_processed);
+        println!("gap greater than 1 count: {}", gap_greater_than_1_count);
+        assert!(passed_test);
     }
 
     #[test]
