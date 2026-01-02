@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 use nohash_hasher::{BuildNoHashHasher, IntMap, IntSet};
 use petgraph::{algo::astar, graph::NodeIndex, prelude::StableDiGraph};
 use rand::Rng;
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use smallvec::SmallVec;
 
 #[derive(serde::Deserialize, Debug, Clone)]
@@ -389,5 +389,160 @@ impl ExplorationData {
             }
         }
         final_result
+    }
+}
+
+pub struct PDBatchGenerator {
+    exploration_data: ExplorationData,
+
+    pd_x: IntSet<usize>,
+    pd_y: Vec<usize>,
+    connected_pairs: RapidHashSet<(usize, usize)>,
+    terminal_to_root: Vec<(usize, usize)>,
+}
+
+impl PDBatchGenerator {
+    pub fn new(exploration_data: &ExplorationData) -> Self {
+        let exploration_data = exploration_data.clone();
+        let connected_pairs = RapidHashSet::default();
+        let terminal_to_root = Vec::new();
+        let pd_x = IntSet::default();
+        let pd_y = vec![0; exploration_data.ref_graph.node_count()];
+
+        Self {
+            exploration_data,
+            pd_x,
+            pd_y,
+            connected_pairs,
+            terminal_to_root,
+        }
+    }
+
+    /// Induce subgraph from reference graph using node indices.
+    fn ref_subgraph_stable(&self, indices: &IntSet<usize>) -> StableDiGraph<(), usize> {
+        self.exploration_data.ref_graph.filter_map(
+            |node_idx, _| {
+                if indices.contains(&node_idx.index()) {
+                    Some(())
+                } else {
+                    None
+                }
+            },
+            |_, edge_idx| Some(*edge_idx),
+        )
+    }
+
+    /// Finds and returns nodes not in settlement with neighbors in settlement.
+    fn find_frontier_nodes(&self, settlement: &IntSet<usize>) -> IntSet<usize> {
+        let mut frontier = IntSet::with_capacity_and_hasher(
+            self.exploration_data.ref_graph.node_count(),
+            BuildNoHashHasher::default(),
+        );
+        frontier.extend(
+            settlement
+                .iter()
+                .flat_map(|&v| &self.exploration_data.index_to_neighbors[v])
+                .filter(|n| !settlement.contains(n)),
+        );
+        frontier
+    }
+
+    /// Populate connected_pairs as frontier covers pairs
+    fn find_connected_pairs(&mut self, violated: &mut IntSet<usize>) -> bool {
+        use petgraph::algo::tarjan_scc;
+
+        let subgraph = self.ref_subgraph_stable(&self.pd_x);
+        let components: Vec<IntSet<usize>> = tarjan_scc(&subgraph)
+            .into_iter()
+            .map(|comp| comp.iter().map(|nidx| nidx.index()).collect())
+            .collect();
+
+        for cc in &components {
+            let tmp_connected_pairs = self.connected_pairs.clone();
+            let active_terminals = self
+                .terminal_to_root
+                .iter()
+                .filter(|p| !tmp_connected_pairs.contains(&(p.0, p.1)));
+
+            for (terminal, root) in active_terminals {
+                let terminal_in_cc = cc.contains(&terminal);
+                let root_in_cc = cc.contains(&root);
+
+                if !terminal_in_cc && !root_in_cc {
+                    continue;
+                }
+                if terminal_in_cc && root_in_cc {
+                    self.connected_pairs.insert((*terminal, *root));
+                } else {
+                    violated.extend(cc.iter().cloned());
+                    break;
+                }
+            }
+        }
+
+        !violated.is_empty()
+    }
+
+    // Accumulate newly connected pairs into batches
+    pub fn primal_dual_batch_generator(
+        &mut self,
+        pairs: &[(usize, usize)],
+    ) -> Vec<SmallVec<[(usize, usize); 4]>> {
+        // NOTE: x must contain all terminals of the pairs being processed.
+        self.pd_x.clear();
+        self.pd_x.extend(pairs.iter().flat_map(|&(s, t)| [s, t]));
+        self.pd_y = vec![0; self.exploration_data.ref_graph.node_count()];
+        self.connected_pairs.clear();
+
+        self.terminal_to_root.clear();
+        for &(s, t) in pairs {
+            // NOTE: Technically this will be terminal, root pairs in the NodeRouter project,
+            // (where the roots would be base towns) instead of random terminals like we are
+            // using for this project... so at least we should canonicalize terminal-to-root order
+            if s > t {
+                self.terminal_to_root.push((t, s));
+                continue;
+            }
+            self.terminal_to_root.push((s, t));
+        }
+
+        let mut violated = IntSet::with_capacity_and_hasher(
+            self.exploration_data.ref_graph.node_count(),
+            BuildNoHashHasher::default(),
+        );
+
+        let mut batches = Vec::new();
+
+        let mut previously_connected_pairs = self.connected_pairs.clone();
+        while self.find_connected_pairs(&mut violated) {
+            let violated_frontier = self.find_frontier_nodes(&violated);
+            for &v in violated_frontier.iter() {
+                self.pd_y[v] += 1;
+                if self.pd_y[v] >= self.exploration_data.index_to_weight[&v] {
+                    self.pd_x.insert(v);
+                }
+            }
+            violated.clear();
+
+            if previously_connected_pairs.len() != self.connected_pairs.len() {
+                let mut batch = SmallVec::new();
+                for &(s, t) in self.connected_pairs.difference(&previously_connected_pairs) {
+                    batch.push((s, t));
+                }
+                batches.push(batch);
+                previously_connected_pairs = self.connected_pairs.clone();
+            }
+        }
+
+        // Capture the last batch
+        if previously_connected_pairs.len() != self.connected_pairs.len() {
+            let mut batch = SmallVec::new();
+            for &(s, t) in self.connected_pairs.difference(&previously_connected_pairs) {
+                batch.push((s, t));
+            }
+            batches.push(batch);
+        }
+
+        batches
     }
 }

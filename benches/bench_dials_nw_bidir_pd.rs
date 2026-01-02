@@ -1,0 +1,59 @@
+fn main() {
+    divan::main();
+}
+
+use exploration_cch::{common::ExplorationData, dials_nw_bidir_pd::BidirNodeWeightedDials};
+
+const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 8] = [5, 10, 50, 100, 150, 200, 250, 300];
+
+#[divan::bench(name = "query_100_random_pairs", sample_count = 1_000)]
+fn bench_query(bencher: divan::Bencher) {
+    let ed = ExplorationData::load_from_json(None);
+    let mut router = BidirNodeWeightedDials::new(None);
+
+    // Keep min_path length short to ensure we have enough pairs
+    let pairs = ed.generate_pairs(100, Some(5));
+    let idx_pairs: Vec<(usize, usize)> = pairs
+        .iter()
+        .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
+        .collect();
+    let cutoff = ed.num_nodes;
+    let neighbors = ed.index_to_neighbors.clone();
+    let node_weight = ed.index_to_weight.clone();
+    let weights = node_weight.into_iter().map(|(_, w)| w).collect::<Vec<_>>();
+
+    bencher.bench_local(|| {
+        for &(s, t) in &idx_pairs {
+            if let Some((_, meet)) =
+                router.dials_bidir_node_weighted(&neighbors, &weights, s, t, cutoff)
+            {
+                divan::black_box(router.rebuild_path(s, t, meet));
+            }
+        }
+    });
+}
+
+#[divan::bench(
+    args = TEST_ARGS_FOR_PAIR_COUNTS,
+    name = "greedy_shared_shortest_paths",
+    sample_count = 1_000
+)]
+fn bench_greedy_shared_paths(bencher: divan::Bencher, pair_count: usize) {
+    let ed = ExplorationData::load_from_json(None);
+
+    let mut router = BidirNodeWeightedDials::new(None);
+
+    // Keep min_path length short to ensure we have enough pairs
+    let pairs = ed.generate_pairs(pair_count, Some(5));
+
+    let idx_pairs: Vec<(usize, usize)> = pairs
+        .iter()
+        .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
+        .collect();
+
+    // let call_count = idx_pairs.len();
+    // bencher.counter(call_count).bench_local(|| {
+    bencher.bench_local(|| {
+        divan::black_box(router.greedy_shortest_shared_paths(&idx_pairs));
+    });
+}

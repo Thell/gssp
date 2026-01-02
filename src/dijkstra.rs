@@ -105,16 +105,12 @@ impl DijkstraRouter {
 
             if best_index != usize::MAX {
                 active_pairs.swap_remove(best_index);
-
-                // Extracted from NodeIndex after main loop.
                 ordered_removables.extend_from_slice(&best_path);
 
                 // Zero-weight augmentation.
                 for window in best_path.windows(2) {
                     let u_node_idx = window[0];
                     let v_node_idx = window[1];
-                    assert!(graph.contains_edge(u_node_idx, v_node_idx));
-                    assert!(graph.contains_edge(v_node_idx, u_node_idx));
                     graph.update_edge(u_node_idx, v_node_idx, 0);
                     graph.update_edge(v_node_idx, u_node_idx, 0);
                 }

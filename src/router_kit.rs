@@ -6,47 +6,12 @@ use routingkit_cch::{CCH, CCHMetric, CCHMetricPartialUpdater, CCHQuery, compute_
 
 use crate::common::ExplorationData;
 
-pub trait InstrumentedGreedyRK {
-    fn rk_log_pair_weights(&self, pairs: &[(usize, usize)], metric: &CCHMetric);
-    fn rk_log_selected_pair(&self, pair: (usize, usize), weight: u32);
-    fn rk_log_selected_path(&self, path: &[u32]);
-    fn rk_log_augmented_edges(&self, path: &[u32]);
-}
-
 pub struct RoutingKitRouter {
     pub exploration_data: ExplorationData,
 
     pub cch: CCH,
     pub weights: Vec<u32>,
     arc_ids: RapidHashMap<(u32, u32), u32>,
-}
-
-impl InstrumentedGreedyRK for RoutingKitRouter {
-    fn rk_log_pair_weights(&self, pairs: &[(usize, usize)], metric: &CCHMetric) {
-        println!("pair weights:");
-        for &(s, t) in pairs {
-            let mut q = CCHQuery::new(metric);
-            q.add_source(s as u32, 0);
-            q.add_target(t as u32, 0);
-            let w = q.run().distance();
-            println!("  ({s}, {t}) -> {:?}", w);
-        }
-    }
-
-    fn rk_log_selected_pair(&self, pair: (usize, usize), weight: u32) {
-        println!("selected pair: {:?} with weight {}", pair, weight);
-    }
-
-    fn rk_log_selected_path(&self, path: &[u32]) {
-        println!("selected path: {:?}", path);
-    }
-
-    fn rk_log_augmented_edges(&self, path: &[u32]) {
-        println!("augmented edges:");
-        for w in path.windows(2) {
-            println!("  {} -> {}", w[0], w[1]);
-        }
-    }
 }
 
 impl RoutingKitRouter {
@@ -183,68 +148,6 @@ impl RoutingKitRouter {
             .filter(|&idx| seen.insert(idx))
             .collect()
     }
-
-    pub fn greedy_shortest_shared_paths_dbg(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
-        if pairs.is_empty() {
-            return Vec::new();
-        }
-
-        let mut active_pairs = pairs.to_owned();
-
-        let mut metric = CCHMetric::new(&self.cch, self.weights.clone());
-        let mut updater = CCHMetricPartialUpdater::new(&self.cch);
-
-        let mut ordered_removables: Vec<u32> = Vec::with_capacity(self.exploration_data.num_nodes);
-
-        let mut updates_map = IntMap::with_capacity_and_hasher(
-            self.exploration_data.ref_graph.edge_count(),
-            BuildNoHashHasher::default(),
-        );
-
-        while !active_pairs.is_empty() {
-            let pairs_vec: Vec<_> = active_pairs.iter().copied().collect();
-            self.rk_log_pair_weights(&pairs_vec, &metric);
-
-            let mut query = CCHQuery::new(&metric);
-
-            let (i, pair, weight, path) = active_pairs
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &(s, t))| {
-                    self.routerkit_path(&mut query, s, t)
-                        .map(|(p, w)| (i, (s, t), w, p))
-                })
-                .min_by_key(|(_, _, w, _)| *w)
-                .expect("at least one pair");
-
-            self.rk_log_selected_pair(pair, weight);
-            self.rk_log_selected_path(&path);
-
-            active_pairs.swap_remove(i);
-            ordered_removables.extend_from_slice(&path);
-
-            self.rk_log_augmented_edges(&path);
-
-            updates_map.clear();
-            let mut updates = Vec::with_capacity(path.len() * 2);
-            updates.extend(path.windows(2).flat_map(|w| {
-                let u = w[0];
-                let v = w[1];
-                let arc_uv = self.arc_ids[&(u, v)];
-                let arc_vu = self.arc_ids[&(v, u)];
-                [(arc_uv, 0), (arc_vu, 0)]
-            }));
-            updates_map.extend(updates);
-            updater.apply(&mut metric, &updates_map);
-        }
-
-        let mut seen = IntSet::default();
-        ordered_removables
-            .into_iter()
-            .map(|idx| idx as usize)
-            .filter(|&idx| seen.insert(idx))
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -343,7 +246,6 @@ mod tests {
                 test_result_wp
             );
 
-            test_router.greedy_shortest_shared_paths_dbg(&idx_pairs_vec);
             assert!(false);
         }
     }

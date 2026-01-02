@@ -32,6 +32,14 @@ name = "bench_dials"
 harness = false
 
 [[bench]]
+name = "bench_dials_bidir"
+harness = false
+
+[[bench]]
+name = "bench_dials_nw_bidir_pd"
+harness = false
+
+[[bench]]
 name = "bench_dijkstra"
 harness = false
 

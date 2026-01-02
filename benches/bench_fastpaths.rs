@@ -40,12 +40,9 @@ fn prepare_inputgraph(input_graph: &mut InputGraph) -> FastGraph {
 // --- Benchmarks ---
 #[divan::bench(name = "build_prepare_fastgraph")]
 fn bench_prepare(bencher: divan::Bencher) {
-    let router = FastPathsRouter::new(None);
+    let ed = ExplorationData::load_from_json(None);
 
-    let input_graph = build_inputgraph(
-        &router.exploration_data.nodes,
-        &router.exploration_data.waypoint_to_index,
-    );
+    let input_graph = build_inputgraph(&ed.nodes, &ed.waypoint_to_index);
     bencher.bench_local(|| {
         let mut input_graph = input_graph.clone();
         divan::black_box(prepare_inputgraph(&mut input_graph));

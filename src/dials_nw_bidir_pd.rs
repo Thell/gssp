@@ -1,0 +1,544 @@
+// dials_nw_bidir_pd.rs
+
+// NOTE: This files active version of the Dial's algorithm is based on the undirected node weighted
+// exploration planar graph.
+
+/// Implementation of the Dial's algorithm.
+///
+/// Static reference graph details:
+/// * Node weighted planar graph node weights in range 0..=3
+/// * 947 nodes and 2149 edges
+/// * 472 leaf nodes; 386 degree 2 to 4 nodes; 89 >= 5 degree nodes
+/// * Undirected edges with no weight.
+///
+/// Key components:
+/// * Bi-directional Dial's algorithm
+/// * Batching via Primal-Dual algorithm
+/// * Contraction Hierarchy cutoff generation
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use super::common::{ExplorationData, PDBatchGenerator};
+use nohash_hasher::IntSet;
+use smallvec::SmallVec;
+
+pub struct BidirNodeWeightedDials {
+    exploration_data: ExplorationData,
+
+    // PD generator
+    batch_generator: PDBatchGenerator,
+
+    // BiDir
+    dist_f: Vec<usize>,
+    dist_b: Vec<usize>,
+    pred_f: Vec<usize>,
+    pred_b: Vec<usize>,
+    buckets_f: [SmallVec<[usize; 32]>; 4],
+    buckets_b: [SmallVec<[usize; 32]>; 4],
+}
+
+impl BidirNodeWeightedDials {
+    pub fn new(path: Option<&str>) -> Self {
+        let exploration_data = ExplorationData::load_from_json(path);
+        let batch_generator = PDBatchGenerator::new(&exploration_data);
+        let num_nodes = exploration_data.num_nodes.clone();
+
+        Self {
+            exploration_data,
+            batch_generator,
+            dist_f: vec![usize::MAX; num_nodes],
+            dist_b: vec![usize::MAX; num_nodes],
+            pred_f: vec![usize::MAX; num_nodes],
+            pred_b: vec![usize::MAX; num_nodes],
+            buckets_f: Default::default(),
+            buckets_b: Default::default(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.dist_f.fill(usize::MAX);
+        self.dist_b.fill(usize::MAX);
+        self.pred_f.fill(usize::MAX);
+        self.pred_b.fill(usize::MAX);
+        for b in &mut self.buckets_f {
+            b.clear();
+        }
+        for b in &mut self.buckets_b {
+            b.clear();
+        }
+    }
+
+    pub fn dials_bidir_node_weighted(
+        &mut self,
+        neighbors: &[SmallVec<[usize; 4]>],
+        node_weight: &Vec<usize>,
+        start: usize,
+        goal: usize,
+        cutoff: usize,
+    ) -> Option<(usize, usize)> {
+        const MAX_WEIGHT: usize = 3; // assumes node_weight[i] in [0..=3]
+
+        let n = neighbors.len();
+        if start >= n || goal >= n {
+            return None;
+        }
+        if start == goal {
+            return Some((0, start));
+        }
+
+        self.reset();
+
+        self.dist_f[start] = 0;
+        self.dist_b[goal] = 0;
+        self.buckets_f[0].push(start);
+        self.buckets_b[0].push(goal);
+
+        let mut layer_f: usize = 0;
+        let mut layer_b: usize = 0;
+        let mut idx_f: usize = 0;
+        let mut idx_b: usize = 0;
+
+        let mut best = cutoff;
+        let mut meet_node: Option<usize> = None;
+
+        let mut have_f = false;
+        let mut have_b = false;
+
+        loop {
+            let mut progressed = false;
+
+            // ---------- FORWARD ----------
+            if layer_f < best {
+                let node_opt = loop {
+                    if let Some(u) = self.buckets_f[idx_f].pop() {
+                        break Some(u);
+                    }
+                    layer_f += 1;
+                    if layer_f >= best {
+                        break None;
+                    }
+                    idx_f = (idx_f + 1) & MAX_WEIGHT;
+                };
+
+                if let Some(u) = node_opt {
+                    progressed = true;
+                    have_f = true;
+
+                    let du = self.dist_f[u];
+
+                    // FORWARD
+                    for &v in &neighbors[u] {
+                        let nd = du + node_weight[v]; // cost to arrive at v
+                        if nd < self.dist_f[v] && nd < cutoff {
+                            self.dist_f[v] = nd;
+                            self.pred_f[v] = u;
+                            self.buckets_f[nd & MAX_WEIGHT].push(v);
+                        }
+                    }
+
+                    if self.dist_b[u] != usize::MAX {
+                        let cand = du + self.dist_b[u];
+                        if cand < best {
+                            best = cand;
+                            meet_node = Some(u);
+                        }
+                    }
+                }
+            }
+
+            // ---------- BACKWARD ----------
+            if layer_b < best {
+                let node_opt = loop {
+                    if let Some(u) = self.buckets_b[idx_b].pop() {
+                        break Some(u);
+                    }
+                    layer_b += 1;
+                    if layer_b >= best {
+                        break None;
+                    }
+                    idx_b = (idx_b + 1) & MAX_WEIGHT;
+                };
+
+                if let Some(u) = node_opt {
+                    progressed = true;
+                    have_b = true;
+
+                    let du = self.dist_b[u];
+
+                    // BACKWARD
+                    for &v in &neighbors[u] {
+                        let nd = du + node_weight[u]; // cost of forward step v -> u
+                        if nd < self.dist_b[v] && nd < cutoff {
+                            self.dist_b[v] = nd;
+                            self.pred_b[v] = u;
+                            self.buckets_b[nd & MAX_WEIGHT].push(v);
+                        }
+                    }
+
+                    if self.dist_f[u] != usize::MAX {
+                        let cand = du + self.dist_f[u];
+                        if cand < best {
+                            best = cand;
+                            meet_node = Some(u);
+                        }
+                    }
+                }
+            }
+
+            if !progressed {
+                break;
+            }
+
+            if have_f && have_b && (layer_f + layer_b >= best) {
+                break;
+            }
+        }
+
+        meet_node.map(|m| (best, m))
+    }
+
+    pub fn rebuild_path(&self, start: usize, goal: usize, meet: usize) -> Vec<usize> {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+
+        // forward: meet -> start
+        let mut u = meet;
+        while u != start && self.pred_f[u] != usize::MAX {
+            left.push(u);
+            u = self.pred_f[u] as usize;
+        }
+        left.push(start);
+        left.reverse();
+
+        // backward: meet -> goal
+        let mut u = meet;
+        while u != goal && self.pred_b[u] != usize::MAX {
+            u = self.pred_b[u] as usize;
+            right.push(u);
+        }
+
+        left.into_iter().chain(right.into_iter()).collect()
+    }
+
+    pub fn rebuild_path_from(
+        &self,
+        start: usize,
+        goal: usize,
+        meet: usize,
+        pred_f: &[usize],
+        pred_b: &[usize],
+    ) -> Vec<usize> {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+
+        // forward: meet -> start
+        let mut u = meet;
+        while u != start && pred_f[u] != usize::MAX {
+            left.push(u);
+            u = pred_f[u];
+        }
+        left.push(start);
+        left.reverse();
+
+        // backward: meet -> goal
+        let mut u = meet;
+        while u != goal && pred_b[u] != usize::MAX {
+            u = pred_b[u];
+            right.push(u);
+        }
+
+        left.into_iter().chain(right.into_iter()).collect()
+    }
+
+    pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
+        let start_idx = *self.exploration_data.waypoint_to_index.get(&start_wp)?;
+        let goal_idx = *self.exploration_data.waypoint_to_index.get(&goal_wp)?;
+
+        let neighbors = self.exploration_data.index_to_neighbors.clone();
+        let node_weight = self.exploration_data.index_to_weight.clone();
+        let weights = node_weight.into_iter().map(|(_, w)| w).collect::<Vec<_>>();
+
+        let cutoff = usize::MAX;
+
+        if let Some((_, meet)) =
+            self.dials_bidir_node_weighted(&neighbors, &weights, start_idx, goal_idx, cutoff)
+        {
+            let path_indices = self.rebuild_path(start_idx, goal_idx, meet);
+            Some(self.exploration_data.index_to_waypoint_many(&path_indices))
+        } else {
+            None
+        }
+    }
+
+    pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+
+        let neighbors = self.exploration_data.index_to_neighbors.clone();
+        let mut weights = self
+            .exploration_data
+            .index_to_weight
+            .iter()
+            .map(|(_, w)| *w)
+            .collect::<Vec<_>>();
+
+        // priority queue of FastPaths cutoffs
+        let mut cutoffs_heap = BinaryHeap::new();
+        for (i, &(s, t)) in pairs.iter().enumerate() {
+            let fp_weight = self.exploration_data.query_idx_distance(s, t);
+            cutoffs_heap.push(Reverse((fp_weight, i)));
+        }
+
+        let pair_batches = if pairs.len() <= 50 {
+            vec![
+                pairs
+                    .iter()
+                    .cloned()
+                    .collect::<SmallVec<[(usize, usize); 4]>>(),
+            ]
+        } else {
+            self.batch_generator.primal_dual_batch_generator(pairs)
+        };
+
+        let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
+        let mut used_pairs = vec![false; pairs.len()];
+
+        for batch in pair_batches {
+            let mut active_pairs = batch.to_vec();
+
+            loop {
+                let mut best_index = usize::MAX;
+                let mut best_pair = None;
+
+                let mut initial_cutoff = usize::MAX;
+                let mut heap_entry_found = false;
+
+                while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
+                    if !used_pairs[idx] {
+                        initial_cutoff = w;
+                        cutoffs_heap.push(Reverse((w, idx)));
+                        heap_entry_found = true;
+                        break;
+                    }
+                }
+
+                if !heap_entry_found && active_pairs.is_empty() {
+                    break;
+                }
+
+                let mut best_weight = initial_cutoff;
+                let mut best_original_pair_idx = usize::MAX;
+
+                let mut best_meet = usize::MAX;
+                let mut best_pred_f = vec![usize::MAX; self.pred_f.len()];
+                let mut best_pred_b = vec![usize::MAX; self.pred_b.len()];
+
+                for (i, &(s, t)) in active_pairs.iter().enumerate() {
+                    if let Some((w, meet)) =
+                        self.dials_bidir_node_weighted(&neighbors, &weights, s, t, best_weight)
+                    {
+                        best_index = i;
+                        best_pair = Some((s, t));
+                        best_weight = w;
+                        best_meet = meet;
+
+                        best_pred_f.copy_from_slice(&self.pred_f);
+                        best_pred_b.copy_from_slice(&self.pred_b);
+
+                        if let Some(original_idx) = pairs.iter().position(|&p| p == (s, t)) {
+                            best_original_pair_idx = original_idx;
+                        }
+                    }
+                }
+
+                if let Some(pair) = best_pair {
+                    active_pairs.swap_remove(best_index);
+
+                    if best_original_pair_idx != usize::MAX {
+                        used_pairs[best_original_pair_idx] = true;
+                    }
+
+                    let path = {
+                        self.rebuild_path_from(
+                            pair.0,
+                            pair.1,
+                            best_meet,
+                            &best_pred_f,
+                            &best_pred_b,
+                        )
+                    };
+
+                    ordered_removables.extend(&path);
+
+                    for u in path {
+                        weights[u] = 0;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
+        // let mut seen = RapidHashSet::default();
+        ordered_removables.retain(|&i| seen.insert(i));
+        ordered_removables
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    #[test]
+    fn test_pair_shortest_paths() {
+        let ed = ExplorationData::load_from_json(None);
+
+        let mut router = BidirNodeWeightedDials::new(None);
+
+        let idx_to_wp = ed.index_to_waypoint.clone();
+        let num_nodes = ed.num_nodes;
+
+        let mut rng = StdRng::seed_from_u64(9999);
+        let mut passed_test = true;
+        let mut tests_processed = 0;
+        let mut total_failures = 0;
+        let num_tests = 2_000;
+        let mut gap_greater_than_1_count = 0;
+
+        for i in 0..num_tests {
+            let s_idx = rng.random_range(0..num_nodes);
+            let t_idx = rng.random_range(0..num_nodes);
+
+            let s_wp = idx_to_wp[&s_idx];
+            let t_wp = idx_to_wp[&t_idx];
+
+            // Test isolatation
+            // if i != 221 {
+            //     continue;
+            // }
+            tests_processed += 1;
+
+            let router_path = router.query_wp(s_wp, t_wp);
+            let dijkstra_path = ed.dijkstra_path(s_idx, t_idx);
+
+            match (router_path, dijkstra_path) {
+                (Some(router_path), Some((_, dijkstra_path))) => {
+                    let router_costs = ed.waypoint_to_weight_many(&router_path);
+                    let router_cost: usize = router_costs.iter().sum();
+
+                    let dijkstra_wp_path = ed.index_to_waypoint_many(&dijkstra_path);
+                    let dijkstra_costs = ed.waypoint_to_weight_many(&dijkstra_wp_path);
+                    let dijkstra_cost: usize = dijkstra_costs.iter().sum();
+
+                    if router_cost != dijkstra_cost {
+                        println!("\n[test pair #: {i}] Testing {} → {}", s_wp, t_wp);
+                        println!("--- COST MISMATCH {} → {} ---", s_wp, t_wp);
+
+                        println!("Router path: {:?}", router_path);
+                        println!("Router per-node costs: {:?}", router_costs);
+                        println!("Router total cost: {}", router_cost);
+
+                        println!("Dijkstra path: {:?}", dijkstra_wp_path);
+                        println!("Dijkstra per-node costs: {:?}", dijkstra_costs);
+                        println!("Dijkstra total cost: {}", dijkstra_cost);
+                    }
+
+                    let gap = router_cost.abs_diff(dijkstra_cost);
+                    passed_test &= gap == 0;
+                    if gap != 0 {
+                        println!(
+                            "Cost mismatch for {} → {} (actual: {}, expected: {})",
+                            s_wp, t_wp, router_cost, dijkstra_cost
+                        );
+                        total_failures += 1;
+                        if gap > 1 {
+                            gap_greater_than_1_count += 1;
+                        }
+                    }
+                }
+                (None, None) => unreachable!("Neither found a path for {} → {}", s_wp, t_wp),
+                (Some(_), None) => unreachable!(
+                    "Router found path, Dijkstra did not for {} → {}",
+                    s_wp, t_wp
+                ),
+                (None, Some(_)) => unreachable!(
+                    "Dijkstra found path, Router did not for {} → {}",
+                    s_wp, t_wp
+                ),
+            }
+        }
+
+        println!("total failures: {} of {}", total_failures, tests_processed);
+        println!("gap greater than 1 count: {}", gap_greater_than_1_count);
+        assert!(passed_test);
+    }
+
+    #[test]
+    fn test_pairs_are_connected() {
+        let ed = ExplorationData::load_from_json(None);
+
+        let mut test_router = BidirNodeWeightedDials::new(None);
+
+        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, None);
+        let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
+            .iter()
+            .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
+            .collect();
+
+        let test_result_idx = test_router.greedy_shortest_shared_paths(&idx_pairs_vec);
+
+        if !ed.all_have_paths(&test_result_idx, &idx_pairs_vec) {
+            let test_cost = ed
+                .index_to_weight_many(&test_result_idx)
+                .iter()
+                .sum::<usize>();
+            let test_result_wp = ed.index_to_waypoint_many(&test_result_idx);
+
+            println!("*** test pair waypoints: {:?}", wp_pairs_vec);
+            println!(
+                "visited {} waypoints with a cost of {}: {:?}",
+                test_result_idx.len(),
+                test_cost,
+                test_result_wp
+            );
+            ed.all_have_paths(&test_result_idx, &idx_pairs_vec);
+
+            // test_router.greedy_shortest_shared_paths_dbg(&idx_pairs_vec);
+            assert!(false);
+        }
+    }
+
+    #[test]
+    fn test_basic_greedy_shortest_shared_paths_correctness() {
+        let ed = ExplorationData::load_from_json(None);
+
+        let mut router = BidirNodeWeightedDials::new(None);
+
+        let test_pairs: Vec<(usize, usize)> =
+            vec![(144, 26), (131, 1), (1688, 601), (1683, 302), (952, 301)];
+        let idx_pairs: Vec<(usize, usize)> = test_pairs
+            .iter()
+            .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
+            .collect();
+
+        let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
+
+        let ordered_removables_wp = ed.index_to_waypoint_many(&ordered_removables);
+        let mut costs = ed.waypoint_to_weight_many(&ordered_removables_wp);
+        for (s, t) in test_pairs {
+            let s_idx = ed.waypoint_to_index[&s];
+            let t_idx = ed.waypoint_to_index[&t];
+            costs.push(ed.index_to_weight[&s_idx]);
+            costs.push(ed.index_to_weight[&t_idx]);
+        }
+        let total_cost: usize = costs.iter().sum();
+
+        assert_eq!(
+            total_cost, 47,
+            "Total exploration cost after shared-path optimization did not match expected value (47)"
+        );
+    }
+}

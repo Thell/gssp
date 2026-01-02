@@ -7,18 +7,6 @@ use nohash_hasher::IntSet;
 
 use super::common::ExplorationData;
 
-pub trait InstrumentedGreedy {
-    fn log_pair_weights(
-        &self,
-        pairs: &[(usize, usize)],
-        calc: &mut PathCalculator,
-        fast_graph: &FastGraph,
-    );
-    fn log_selected_pair(&self, pair: (usize, usize), weight: usize);
-    fn log_selected_path(&self, path: &[usize]);
-    fn log_augmented_edges(&self, path: &[usize]);
-}
-
 #[allow(unused)]
 pub struct FastPathsRouter {
     pub exploration_data: ExplorationData,
@@ -27,36 +15,6 @@ pub struct FastPathsRouter {
     pub fast_graph: FastGraph,
     pub calc: PathCalculator,
     pub node_ordering: Vec<usize>,
-}
-
-impl InstrumentedGreedy for FastPathsRouter {
-    fn log_pair_weights(
-        &self,
-        pairs: &[(usize, usize)],
-        calc: &mut PathCalculator,
-        fast_graph: &FastGraph,
-    ) {
-        println!("pair weights:");
-        for &(s, t) in pairs {
-            let w = calc.calc_path(fast_graph, s, t).map(|p| p.get_weight());
-            println!("  ({s}, {t}) -> {:?}", w);
-        }
-    }
-
-    fn log_selected_pair(&self, pair: (usize, usize), weight: usize) {
-        println!("selected pair: {:?} with weight {}", pair, weight);
-    }
-
-    fn log_selected_path(&self, path: &[usize]) {
-        println!("selected path: {:?}", path);
-    }
-
-    fn log_augmented_edges(&self, path: &[usize]) {
-        println!("augmented edges:");
-        for w in path.windows(2) {
-            println!("  {} -> {}", w[0], w[1]);
-        }
-    }
 }
 
 impl FastPathsRouter {
@@ -110,16 +68,6 @@ impl FastPathsRouter {
         Some(self.exploration_data.index_to_waypoint_many(path))
     }
 
-    /// NOTE: This is for testing performance of pre-sorting within the exploration data.
-    pub fn query_idx_distance(&mut self, start_wp: usize, goal_wp: usize) -> usize {
-        let s = self.exploration_data.waypoint_to_index[&start_wp];
-        let t = self.exploration_data.waypoint_to_index[&goal_wp];
-        self.calc
-            .calc_path(&self.fast_graph, s, t)
-            .unwrap()
-            .get_weight()
-    }
-
     pub fn greedy_shortest_shared_paths(
         &mut self,
         pairs: &Vec<(usize, usize)>, // (start_idx, goal_idx)
@@ -130,10 +78,7 @@ impl FastPathsRouter {
 
         let mut active_pairs = pairs.clone();
 
-        // Smaller values mean slower queries, more shortcuts, but a faster preparation. Note that the
-        // performance can also strongly depend on the relation between this parameter and
-        // Params::max_settled_nodes_contraction that was used to build the FastGraph and obtain the
-        // node ordering initially. In most cases you should use the same value for these two parameters.
+        // Smaller values mean slower queries, more shortcuts, but a faster preparation.
         let params = ParamsWithOrder::new(0); // default 100
 
         let mut input_graph = self.input_graph.clone();
@@ -157,8 +102,6 @@ impl FastPathsRouter {
             active_pairs.swap_remove(i);
 
             let path_nodes = shortest_path.get_nodes();
-
-            // NOTE: This will add duplicates which must be removed before returning.
             ordered_removables.extend(path_nodes);
 
             input_graph.thaw();
@@ -179,67 +122,6 @@ impl FastPathsRouter {
         // NOTE: final result must not have any terminals or duplicates.
         let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
         // let mut seen = IntSet::default();
-        ordered_removables
-            .into_iter()
-            .filter(|&idx| seen.insert(idx))
-            .collect()
-    }
-
-    pub fn greedy_shortest_shared_paths_dbg(&mut self, pairs: &Vec<(usize, usize)>) -> Vec<usize> {
-        if pairs.is_empty() {
-            return Vec::new();
-        }
-
-        let mut active_pairs = pairs.clone();
-
-        let params = ParamsWithOrder::new(0);
-
-        let mut input_graph = self.input_graph.clone();
-        let mut fast_graph =
-            prepare_with_order_with_params(&input_graph, &self.node_ordering, &params)
-                .expect("node ordering should prepare graph");
-        let mut calc = fast_paths::create_calculator(&fast_graph);
-
-        let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
-
-        while !active_pairs.is_empty() {
-            let pairs_vec: Vec<_> = active_pairs.iter().copied().collect();
-            self.log_pair_weights(&pairs_vec, &mut calc, &fast_graph);
-
-            let (i, pair, shortest_path) = active_pairs
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &(s, t))| {
-                    calc.calc_path(&fast_graph, s, t).map(|p| (i, (s, t), p))
-                })
-                .min_by_key(|(_, _, p)| p.get_weight())
-                .expect("at least one pair");
-
-            let weight = shortest_path.get_weight();
-            self.log_selected_pair(pair, weight);
-
-            let path_nodes = shortest_path.get_nodes();
-            self.log_selected_path(path_nodes);
-
-            active_pairs.swap_remove(i);
-
-            ordered_removables.extend(path_nodes);
-
-            self.log_augmented_edges(path_nodes);
-
-            input_graph.thaw();
-            for w in path_nodes.windows(2) {
-                input_graph.add_edge_bidir(w[0], w[1], 1);
-            }
-            input_graph.freeze();
-
-            fast_graph = prepare_with_order_with_params(&input_graph, &self.node_ordering, &params)
-                .expect("node ordering should prepare graph");
-            calc = fast_paths::create_calculator(&fast_graph);
-        }
-
-        // let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
-        let mut seen = IntSet::default();
         ordered_removables
             .into_iter()
             .filter(|&idx| seen.insert(idx))
@@ -341,8 +223,6 @@ mod tests {
                 test_cost,
                 test_result_wp
             );
-
-            test_router.greedy_shortest_shared_paths_dbg(&idx_pairs_vec);
             assert!(false);
         }
     }
