@@ -22,7 +22,7 @@ use super::common::{ExplorationData, PDBatchGenerator};
 use nohash_hasher::IntSet;
 use smallvec::SmallVec;
 
-pub struct BidirNodeWeightedDials {
+pub struct DialsBiDirNodeWeightedRouter {
     exploration_data: ExplorationData,
 
     // PD generator
@@ -37,7 +37,7 @@ pub struct BidirNodeWeightedDials {
     buckets_b: [SmallVec<[usize; 32]>; 4],
 }
 
-impl BidirNodeWeightedDials {
+impl DialsBiDirNodeWeightedRouter {
     pub fn new(path: Option<&str>) -> Self {
         let exploration_data = ExplorationData::load_from_json(path);
         let batch_generator = PDBatchGenerator::new(&exploration_data);
@@ -410,7 +410,7 @@ mod tests {
     fn test_pair_shortest_paths() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut router = BidirNodeWeightedDials::new(None);
+        let mut router = DialsBiDirNodeWeightedRouter::new(None);
 
         let mut passed_test = true;
         let mut tests_processed = 0;
@@ -489,7 +489,7 @@ mod tests {
     fn test_pairs_are_connected() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut test_router = BidirNodeWeightedDials::new(None);
+        let mut test_router = DialsBiDirNodeWeightedRouter::new(None);
 
         let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
@@ -524,7 +524,7 @@ mod tests {
     fn test_basic_greedy_shortest_shared_paths_correctness() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut router = BidirNodeWeightedDials::new(None);
+        let mut router = DialsBiDirNodeWeightedRouter::new(None);
 
         let test_pairs: Vec<(usize, usize)> =
             vec![(144, 26), (131, 1), (1688, 601), (1683, 302), (952, 301)];
@@ -570,7 +570,7 @@ mod tests {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let mut router = BidirNodeWeightedDials::new(None);
+        let mut router = DialsBiDirNodeWeightedRouter::new(None);
 
         let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
 
@@ -612,7 +612,7 @@ mod tests {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let mut router = BidirNodeWeightedDials::new(None);
+        let mut router = DialsBiDirNodeWeightedRouter::new(None);
 
         let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
 
