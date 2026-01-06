@@ -17,12 +17,12 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::common::PDBatchGenerator;
+use crate::common::{PDBatchGenerator, canonicalize_pairs};
 use crate::dstree::DSTree;
 
 use super::common::ExplorationData;
 use fixedbitset::FixedBitSet;
-use nohash_hasher::{IntMap, IntSet};
+use nohash_hasher::IntSet;
 use rapidhash::RapidHashMap;
 use smallvec::SmallVec;
 
@@ -33,7 +33,7 @@ pub struct DialsBiDirDirectedDSTRouter {
     // reference graph
     outbound: Vec<SmallVec<[(usize, usize); 4]>>,
     inbound: Vec<SmallVec<[(usize, usize); 4]>>,
-    pub weights: Vec<u32>, // pub for benching
+    pub weights: Vec<u8>, // pub for benching
     arc_key_to_weight_index: RapidHashMap<(usize, usize), usize>,
 
     // PD generator
@@ -50,28 +50,27 @@ pub struct DialsBiDirDirectedDSTRouter {
 
 impl DialsBiDirDirectedDSTRouter {
     pub fn new(path: Option<&str>) -> Self {
-        let exploration_data = ExplorationData::load_from_json(path);
+        let ed = ExplorationData::load_from_json(path);
 
         // reference graph
         // For path finding, all edges are directed _from_ s to _to_ t
         // given s -> i -> t; outbound[s] = [(i, weight_index), ...]
         //                    inbound[t] = [(i, weight_index), ...]
-        let outbound = exploration_data.dir_outbound.clone(); // [[(neighbor, weight_index), ...], ...]
-        let inbound = exploration_data.dir_inbound.clone();
-        let weights = exploration_data.dir_weights.clone();
-        let arc_key_to_weight_index = exploration_data.dir_arc_key_to_weight_index.clone();
+        let outbound = ed.dir_outbound.clone(); // [[(neighbor, weight_index), ...], ...]
+        let inbound = ed.dir_inbound.clone();
+        let weights = ed.dir_weights.iter().map(|&w| w as u8).collect::<Vec<_>>();
+        let arc_key_to_weight_index = ed.dir_arc_key_to_weight_index.clone();
 
-        let batch_generator = PDBatchGenerator::new(&exploration_data);
+        let batch_generator = PDBatchGenerator::new(&ed);
 
         // Initialize with empty adj to populate only the nodes of the DSTree.
-        let empty_adj: Vec<SmallVec<[usize; 4]>> =
-            vec![SmallVec::with_capacity(4); exploration_data.num_nodes];
+        let empty_adj: Vec<SmallVec<[usize; 4]>> = vec![SmallVec::with_capacity(4); ed.num_nodes];
         let dstree = DSTree::new(&empty_adj, true);
 
-        let num_nodes = exploration_data.num_nodes;
+        let num_nodes = ed.num_nodes;
 
         DialsBiDirDirectedDSTRouter {
-            exploration_data,
+            exploration_data: ed,
             outbound,
             inbound,
             weights,
@@ -84,13 +83,6 @@ impl DialsBiDirDirectedDSTRouter {
             reverse_buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
             dials_touched_indices: FixedBitSet::with_capacity(num_nodes),
         }
-    }
-
-    fn canonicalize_pairs(&self, pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
-        pairs
-            .iter()
-            .map(|&(s, t)| if s <= t { (s, t) } else { (t, s) })
-            .collect()
     }
 
     pub fn generate_cutoff_heap(
@@ -106,58 +98,11 @@ impl DialsBiDirDirectedDSTRouter {
         cutoffs_heap
     }
 
-    /// When pairs.len is less than batching threshold no batching is done
-    pub fn generate_pair_batches(
-        &mut self,
-        pairs: &[(usize, usize)],
-        batching_threshold: usize,
-    ) -> Vec<SmallVec<[(usize, usize); 4]>> {
-        if pairs.len() <= batching_threshold {
-            vec![
-                pairs
-                    .iter()
-                    .cloned()
-                    .collect::<SmallVec<[(usize, usize); 4]>>(),
-            ]
-        } else {
-            self.batch_generator.primal_dual_batch_generator(pairs)
-        }
-    }
-
-    /// Generates batches of original pair indices (0..pairs.len()).
-    ///
-    /// Requires that:
-    /// - `pairs` is pre-canonicalized (min, max) order.
-    /// - `pair_index_to_pair_key` maps index → canonical pair.
-    ///
-    /// When pairs.len() ≤ batching_threshold, returns a single batch of all indices.
-    fn generate_pair_index_batches(
-        &mut self,
-        pairs: &[(usize, usize)],
-        pair_index_to_pair_key: &IntMap<usize, (usize, usize)>,
-        batching_threshold: usize,
-    ) -> Vec<SmallVec<[usize; 4]>> {
-        if pairs.len() <= batching_threshold {
-            return vec![(0..pairs.len()).collect::<SmallVec<[usize; 4]>>()];
-        }
-
-        let pair_key_to_index: RapidHashMap<(usize, usize), usize> = pair_index_to_pair_key
-            .iter()
-            .map(|(&idx, &key)| (key, idx))
-            .collect();
-
-        self.batch_generator
-            .primal_dual_batch_generator(pairs)
-            .into_iter()
-            .map(|batch| batch.iter().map(|key| pair_key_to_index[key]).collect())
-            .collect()
-    }
-
     pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
         let start_idx = *self.exploration_data.waypoint_to_index.get(&start_wp)?;
         let goal_idx = *self.exploration_data.waypoint_to_index.get(&goal_wp)?;
 
-        let weights = self.weights.iter().map(|&w| w as u8).collect::<Vec<_>>();
+        let weights = self.weights.clone();
         let cutoff = u32::MAX;
 
         let Some((_, meet)) = self.dials_path_bidir_directed(&weights, start_idx, goal_idx, cutoff)
@@ -206,7 +151,7 @@ impl DialsBiDirDirectedDSTRouter {
         left.into_iter().chain(right.into_iter()).collect()
     }
 
-    /// Uses passed in pred_f and pred_b values
+    /// Uses passed in predecessor data
     pub fn rebuild_path_bidir_from(
         &self,
         start: usize,
@@ -387,10 +332,8 @@ impl DialsBiDirDirectedDSTRouter {
                 break;
             }
 
-            if let Some(_) = best_meet_node {
-                if forward_layer + reverse_layer >= best_distance {
-                    break;
-                }
+            if best_meet_node.is_some() && (forward_layer + reverse_layer >= best_distance) {
+                break;
             }
         }
 
@@ -400,7 +343,7 @@ impl DialsBiDirDirectedDSTRouter {
     pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
         let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
 
-        let pairs = self.canonicalize_pairs(pairs);
+        let pairs = canonicalize_pairs(pairs);
         let pair_index_to_pair_key = pairs
             .iter()
             .enumerate()
@@ -409,7 +352,7 @@ impl DialsBiDirDirectedDSTRouter {
 
         let neighbors = self.exploration_data.index_to_neighbors.clone();
         let arc_key_to_weight_index = self.arc_key_to_weight_index.clone();
-        let mut weights = self.weights.iter().map(|&w| w as u8).collect::<Vec<_>>();
+        let mut weights = self.weights.clone();
 
         // All terminals of all pairs are paid for in advance with zero-weight augmentation
         pairs.iter().for_each(|&(s, t)| {
@@ -431,7 +374,11 @@ impl DialsBiDirDirectedDSTRouter {
         let mut best_reverse_data = vec![(u32::MAX, u32::MAX); self.reverse_data.len()];
         let mut best_meet: usize = usize::MAX;
 
-        for batch in self.generate_pair_index_batches(&pairs, &pair_index_to_pair_key, 50) {
+        let batches =
+            self.batch_generator
+                .generate_pair_index_batches(&pairs, &pair_index_to_pair_key, 50);
+
+        for batch in batches {
             loop {
                 // Extract tightest remaining cutoff from heap (skipping used pairs)
                 // This serves as the starting upper bound for the current batch

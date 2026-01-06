@@ -29,12 +29,12 @@ pub struct DialsBiDirNodeWeightedRouter {
     batch_generator: PDBatchGenerator,
 
     // BiDir
-    dist_f: Vec<usize>,
-    dist_b: Vec<usize>,
-    pred_f: Vec<usize>,
-    pred_b: Vec<usize>,
-    buckets_f: [SmallVec<[usize; 32]>; 4],
-    buckets_b: [SmallVec<[usize; 32]>; 4],
+    forward_distance: Vec<usize>,
+    reverse_distance: Vec<usize>,
+    forward_predecessors: Vec<usize>,
+    reverse_predecessors: Vec<usize>,
+    forward_buckets: [SmallVec<[usize; 32]>; 4],
+    reverse_buckets: [SmallVec<[usize; 32]>; 4],
 }
 
 impl DialsBiDirNodeWeightedRouter {
@@ -46,32 +46,19 @@ impl DialsBiDirNodeWeightedRouter {
         Self {
             exploration_data,
             batch_generator,
-            dist_f: vec![usize::MAX; num_nodes],
-            dist_b: vec![usize::MAX; num_nodes],
-            pred_f: vec![usize::MAX; num_nodes],
-            pred_b: vec![usize::MAX; num_nodes],
-            buckets_f: Default::default(),
-            buckets_b: Default::default(),
-        }
-    }
-
-    pub fn reset(&mut self) {
-        self.dist_f.fill(usize::MAX);
-        self.dist_b.fill(usize::MAX);
-        self.pred_f.fill(usize::MAX);
-        self.pred_b.fill(usize::MAX);
-        for b in &mut self.buckets_f {
-            b.clear();
-        }
-        for b in &mut self.buckets_b {
-            b.clear();
+            forward_distance: vec![usize::MAX; num_nodes],
+            reverse_distance: vec![usize::MAX; num_nodes],
+            forward_predecessors: vec![usize::MAX; num_nodes],
+            reverse_predecessors: vec![usize::MAX; num_nodes],
+            forward_buckets: Default::default(),
+            reverse_buckets: Default::default(),
         }
     }
 
     pub fn dials_bidir_node_weighted(
         &mut self,
         neighbors: &[SmallVec<[usize; 4]>],
-        node_weight: &Vec<usize>,
+        weights: &Vec<usize>,
         start: usize,
         goal: usize,
         cutoff: usize,
@@ -86,124 +73,143 @@ impl DialsBiDirNodeWeightedRouter {
             return Some((0, start));
         }
 
-        self.reset();
+        // SAFETY: Special-case handling for super-root...
+        // When using the node weighted approach with a goal of super-root, we
+        // need to ensure that the can not have 'shortcuts' between other nodes.
+        // This is done by forcing the meet node to be the super-root on the reverse
+        // path, and ensuring the super root is not entered as a neighbor on the
+        // forward path, which forces the forward path to expand to the super root.
         let super_root_index = self.exploration_data.waypoint_to_index[&99999];
         let goal_is_super_root = goal == super_root_index;
 
-        self.dist_f[start] = 0;
-        self.dist_b[goal] = 0;
-        self.buckets_f[0].push(start);
-        self.buckets_b[0].push(goal);
+        self.forward_distance.fill(usize::MAX);
+        self.reverse_distance.fill(usize::MAX);
+        self.forward_predecessors.fill(usize::MAX);
+        self.reverse_predecessors.fill(usize::MAX);
 
-        let mut layer_f: usize = 0;
-        let mut layer_b: usize = 0;
-        let mut idx_f: usize = 0;
-        let mut idx_b: usize = 0;
-
-        let mut best = cutoff;
-
-        let mut meet_node: Option<usize> = None;
-        if goal_is_super_root {
-            meet_node = Some(goal);
+        for bucket in &mut self.forward_buckets {
+            bucket.clear();
+        }
+        for bucket in &mut self.reverse_buckets {
+            bucket.clear();
         }
 
-        let mut have_f = false;
-        let mut have_b = goal_is_super_root;
+        self.forward_distance[start] = 0;
+        self.reverse_distance[goal] = 0;
+
+        self.forward_buckets[0].push(start);
+        self.reverse_buckets[0].push(goal);
+
+        let mut forward_layer: usize = 0;
+        let mut reverse_layer: usize = 0;
+
+        let mut forward_bucket_index: usize = 0;
+        let mut reverse_backet_index: usize = 0;
+
+        let mut best_distance = cutoff;
+        let mut best_meet_node: Option<usize> = None;
 
         loop {
-            let mut progressed = false;
+            let mut made_progress = false;
 
-            // ---------- FORWARD ----------
-            if layer_f < best {
-                let node_opt = loop {
-                    if let Some(u) = self.buckets_f[idx_f].pop() {
-                        break Some(u);
+            if forward_layer < best_distance {
+                let next_forward_node = loop {
+                    if let Some(node) = self.forward_buckets[forward_bucket_index].pop() {
+                        break Some(node);
                     }
-                    layer_f += 1;
-                    if layer_f >= best {
+                    forward_layer += 1;
+                    if forward_layer >= best_distance {
                         break None;
                     }
-                    idx_f = (idx_f + 1) & MAX_WEIGHT;
+                    forward_bucket_index = (forward_bucket_index + 1) & MAX_WEIGHT;
                 };
 
-                if let Some(u) = node_opt {
-                    progressed = true;
-                    have_f = true;
+                if let Some(current_node) = next_forward_node {
+                    made_progress = true;
+                    let current_distance = self.forward_distance[current_node];
 
-                    let du = self.dist_f[u];
+                    // forward side can only help if reverse side can still contribute
+                    let forward_cap = best_distance.saturating_sub(reverse_layer);
 
-                    // FORWARD
-                    for &v in &neighbors[u] {
-                        if v == super_root_index && !goal_is_super_root {
+                    for &neighbor in &neighbors[current_node] {
+                        // NOTE: Special-case handling for super-root
+                        if neighbor == super_root_index && !goal_is_super_root {
                             continue;
                         }
-                        let nd = du + node_weight[v]; // cost to arrive at v
-                        if nd < self.dist_f[v] && nd < cutoff {
-                            self.dist_f[v] = nd;
-                            self.pred_f[v] = u;
-                            self.buckets_f[nd & MAX_WEIGHT].push(v);
+
+                        let new_distance = current_distance + weights[neighbor];
+
+                        if new_distance < self.forward_distance[neighbor]
+                            && new_distance < forward_cap
+                        {
+                            self.forward_distance[neighbor] = new_distance;
+                            self.forward_predecessors[neighbor] = current_node;
+                            self.forward_buckets[new_distance & MAX_WEIGHT].push(neighbor);
                         }
                     }
 
-                    if self.dist_b[u] != usize::MAX {
-                        let cand = du + self.dist_b[u];
-                        if cand < best {
-                            best = cand;
-                            meet_node = Some(u);
+                    if self.reverse_distance[current_node] != usize::MAX {
+                        let candidate = current_distance + self.reverse_distance[current_node];
+                        if candidate < best_distance {
+                            best_distance = candidate;
+                            best_meet_node = Some(current_node);
                         }
                     }
                 }
             }
 
-            // ---------- BACKWARD ----------
-            if layer_b < best && !goal_is_super_root {
-                let node_opt = loop {
-                    if let Some(u) = self.buckets_b[idx_b].pop() {
-                        break Some(u);
+            // NOTE: Special-case handling for super-root (force forward path only to super-root)
+            if !goal_is_super_root && reverse_layer < best_distance {
+                let next_reverse_node = loop {
+                    if let Some(node) = self.reverse_buckets[reverse_backet_index].pop() {
+                        break Some(node);
                     }
-                    layer_b += 1;
-                    if layer_b >= best {
+                    reverse_layer += 1;
+                    if reverse_layer >= best_distance {
                         break None;
                     }
-                    idx_b = (idx_b + 1) & MAX_WEIGHT;
+                    reverse_backet_index = (reverse_backet_index + 1) & MAX_WEIGHT;
                 };
 
-                if let Some(u) = node_opt {
-                    progressed = true;
-                    have_b = true;
+                if let Some(current_node) = next_reverse_node {
+                    made_progress = true;
+                    let current_distance = self.reverse_distance[current_node];
 
-                    let du = self.dist_b[u];
+                    // reverse side can only help if forward side can still contribute
+                    let reverse_cap = best_distance.saturating_sub(forward_layer);
 
-                    // BACKWARD
-                    for &v in &neighbors[u] {
-                        let nd = du + node_weight[u]; // cost of forward step v -> u
-                        if nd < self.dist_b[v] && nd < cutoff {
-                            self.dist_b[v] = nd;
-                            self.pred_b[v] = u;
-                            self.buckets_b[nd & MAX_WEIGHT].push(v);
+                    for &neighbor in &neighbors[current_node] {
+                        let new_distance = current_distance + weights[current_node];
+
+                        if new_distance < self.reverse_distance[neighbor]
+                            && new_distance < reverse_cap
+                        {
+                            self.reverse_distance[neighbor] = new_distance;
+                            self.reverse_predecessors[neighbor] = current_node;
+                            self.reverse_buckets[new_distance & MAX_WEIGHT].push(neighbor);
                         }
                     }
 
-                    if self.dist_f[u] != usize::MAX {
-                        let cand = du + self.dist_f[u];
-                        if cand < best {
-                            best = cand;
-                            meet_node = Some(u);
+                    if self.forward_distance[current_node] != usize::MAX {
+                        let candidate = current_distance + self.forward_distance[current_node];
+                        if candidate < best_distance {
+                            best_distance = candidate;
+                            best_meet_node = Some(current_node);
                         }
                     }
                 }
             }
 
-            if !progressed {
+            if !made_progress {
                 break;
             }
 
-            if have_f && have_b && (layer_f + layer_b >= best) {
+            if best_meet_node.is_some() && (forward_layer + reverse_layer >= best_distance) {
                 break;
             }
         }
 
-        meet_node.map(|m| (best, m))
+        best_meet_node.map(|m| (best_distance, m))
     }
 
     pub fn rebuild_path(&self, start: usize, goal: usize, meet: usize) -> Vec<usize> {
@@ -212,17 +218,17 @@ impl DialsBiDirNodeWeightedRouter {
 
         // forward: meet -> start
         let mut u = meet;
-        while u != start && self.pred_f[u] != usize::MAX {
+        while u != start && self.forward_predecessors[u] != usize::MAX {
             left.push(u);
-            u = self.pred_f[u] as usize;
+            u = self.forward_predecessors[u] as usize;
         }
         left.push(start);
         left.reverse();
 
         // backward: meet -> goal
         let mut u = meet;
-        while u != goal && self.pred_b[u] != usize::MAX {
-            u = self.pred_b[u] as usize;
+        while u != goal && self.reverse_predecessors[u] != usize::MAX {
+            u = self.reverse_predecessors[u] as usize;
             right.push(u);
         }
 
@@ -346,8 +352,8 @@ impl DialsBiDirNodeWeightedRouter {
                 let mut best_original_pair_idx = usize::MAX;
 
                 let mut best_meet = usize::MAX;
-                let mut best_pred_f = vec![usize::MAX; self.pred_f.len()];
-                let mut best_pred_b = vec![usize::MAX; self.pred_b.len()];
+                let mut best_pred_f = vec![usize::MAX; self.forward_predecessors.len()];
+                let mut best_pred_b = vec![usize::MAX; self.reverse_predecessors.len()];
 
                 for (i, &(s, t)) in active_pairs.iter().enumerate() {
                     if let Some((w, meet)) =
@@ -358,8 +364,8 @@ impl DialsBiDirNodeWeightedRouter {
                         best_weight = w;
                         best_meet = meet;
 
-                        best_pred_f.copy_from_slice(&self.pred_f);
-                        best_pred_b.copy_from_slice(&self.pred_b);
+                        best_pred_f.copy_from_slice(&self.forward_predecessors);
+                        best_pred_b.copy_from_slice(&self.reverse_predecessors);
 
                         if let Some(original_idx) = pairs.iter().position(|&p| p == (s, t)) {
                             best_original_pair_idx = original_idx;

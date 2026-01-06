@@ -15,9 +15,10 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::common::PDBatchGenerator;
+use crate::common::{PDBatchGenerator, canonicalize_pairs};
 
 use super::common::ExplorationData;
+use fixedbitset::FixedBitSet;
 use nohash_hasher::IntSet;
 use rapidhash::RapidHashMap;
 use smallvec::SmallVec;
@@ -29,49 +30,48 @@ pub struct DialsBiDirDirectedRouter {
     // reference graph
     outbound: Vec<SmallVec<[(usize, usize); 4]>>,
     inbound: Vec<SmallVec<[(usize, usize); 4]>>,
-    pub weights: Vec<u32>, // pub for benching
+    pub weights: Vec<u8>, // pub for benching
     arc_key_to_weight_index: RapidHashMap<(usize, usize), usize>,
 
     // PD generator
     batch_generator: PDBatchGenerator,
 
     // Dial's BiDir
-    forward_distance: Vec<u32>,
-    reverse_distance: Vec<u32>,
-    forward_predecessor: Vec<u32>,
-    reverse_predecessor: Vec<u32>,
+    forward_data: Vec<(u32, u32)>, // (distance, predecessor)
+    reverse_data: Vec<(u32, u32)>,
     forward_buckets: [Vec<usize>; 4],
     reverse_buckets: [Vec<usize>; 4],
-    forward_in_frontier: Vec<bool>,
-    reverse_in_frontier: Vec<bool>,
+    dials_touched_indices: FixedBitSet,
 }
 
 impl DialsBiDirDirectedRouter {
     pub fn new(path: Option<&str>) -> Self {
-        let exploration_data = ExplorationData::load_from_json(path);
-        let outbound = exploration_data.dir_outbound.clone();
-        let inbound = exploration_data.dir_inbound.clone();
-        let weights = exploration_data.dir_weights.clone();
-        let arc_key_to_weight_index = exploration_data.dir_arc_key_to_weight_index.clone();
+        let ed = ExplorationData::load_from_json(path);
 
-        let batch_generator = PDBatchGenerator::new(&exploration_data);
-        let num_nodes = exploration_data.num_nodes;
+        // reference graph
+        // For path finding, all edges are directed _from_ s to _to_ t
+        // given s -> i -> t; outbound[s] = [(i, weight_index), ...]
+        //                    inbound[t] = [(i, weight_index), ...]
+        let outbound = ed.dir_outbound.clone();
+        let inbound = ed.dir_inbound.clone();
+        let weights = ed.dir_weights.iter().map(|&w| w as u8).collect::<Vec<_>>();
+        let arc_key_to_weight_index = ed.dir_arc_key_to_weight_index.clone();
+
+        let batch_generator = PDBatchGenerator::new(&ed);
+        let num_nodes = ed.num_nodes;
 
         DialsBiDirDirectedRouter {
-            exploration_data,
+            exploration_data: ed,
             outbound,
             inbound,
             weights,
             arc_key_to_weight_index,
             batch_generator,
-            forward_distance: vec![u32::MAX; num_nodes],
-            reverse_distance: vec![u32::MAX; num_nodes],
-            forward_predecessor: vec![u32::MAX; num_nodes],
-            reverse_predecessor: vec![u32::MAX; num_nodes],
+            forward_data: vec![(u32::MAX, u32::MAX); num_nodes],
+            reverse_data: vec![(u32::MAX, u32::MAX); num_nodes],
             forward_buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
             reverse_buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
-            forward_in_frontier: vec![false; num_nodes],
-            reverse_in_frontier: vec![false; num_nodes],
+            dials_touched_indices: FixedBitSet::with_capacity(num_nodes),
         }
     }
 
@@ -86,24 +86,6 @@ impl DialsBiDirDirectedRouter {
         }
 
         cutoffs_heap
-    }
-
-    /// When pairs.len is less than batching threshold no batching is done
-    pub fn generate_pair_batches(
-        &mut self,
-        pairs: &[(usize, usize)],
-        batching_threshold: usize,
-    ) -> Vec<SmallVec<[(usize, usize); 4]>> {
-        if pairs.len() <= batching_threshold {
-            vec![
-                pairs
-                    .iter()
-                    .cloned()
-                    .collect::<SmallVec<[(usize, usize); 4]>>(),
-            ]
-        } else {
-            self.batch_generator.primal_dual_batch_generator(pairs)
-        }
     }
 
     pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
@@ -122,8 +104,8 @@ impl DialsBiDirDirectedRouter {
             start_idx,
             goal_idx,
             meet,
-            &self.forward_predecessor,
-            &self.reverse_predecessor,
+            &self.forward_data,
+            &self.reverse_data,
         );
 
         Some(self.exploration_data.index_to_waypoint_many(&path_indices))
@@ -136,7 +118,7 @@ impl DialsBiDirDirectedRouter {
 
         while cur != start {
             left.push(cur);
-            let p = self.forward_predecessor[cur];
+            let p = self.forward_data[cur].1;
             if p == u32::MAX {
                 return Vec::new();
             }
@@ -148,7 +130,7 @@ impl DialsBiDirDirectedRouter {
         let mut right = Vec::new();
         cur = meet;
         while cur != goal {
-            let p = self.reverse_predecessor[cur];
+            let p = self.reverse_data[cur].1;
             if p == u32::MAX {
                 return Vec::new();
             }
@@ -165,8 +147,8 @@ impl DialsBiDirDirectedRouter {
         start: usize,
         goal: usize,
         meet: usize,
-        pred_f: &[u32],
-        pred_b: &[u32],
+        forward_data: &[(u32, u32)],
+        reverse_data: &[(u32, u32)],
     ) -> Vec<usize> {
         // ----- FORWARD HALF -----
         let mut left = Vec::new();
@@ -174,7 +156,7 @@ impl DialsBiDirDirectedRouter {
 
         while cur != start {
             left.push(cur);
-            let p = pred_f[cur];
+            let p = forward_data[cur].1;
             if p == u32::MAX {
                 return Vec::new();
             }
@@ -188,7 +170,7 @@ impl DialsBiDirDirectedRouter {
         cur = meet;
 
         while cur != goal {
-            let p = pred_b[cur];
+            let p = reverse_data[cur].1;
             if p == u32::MAX {
                 return Vec::new();
             }
@@ -201,7 +183,7 @@ impl DialsBiDirDirectedRouter {
 
     pub fn dials_path_bidir_directed(
         &mut self,
-        weights: &[u32],
+        weights: &[u8],
         start_node: usize,
         goal_node: usize,
         cutoff: u32,
@@ -216,10 +198,11 @@ impl DialsBiDirDirectedRouter {
             return Some((0, start_node));
         }
 
-        self.forward_distance.fill(u32::MAX);
-        self.reverse_distance.fill(u32::MAX);
-        self.forward_predecessor.fill(u32::MAX);
-        self.reverse_predecessor.fill(u32::MAX);
+        for idx in self.dials_touched_indices.ones() {
+            self.forward_data[idx] = (u32::MAX, u32::MAX); // (distance, predecessor)
+            self.reverse_data[idx] = (u32::MAX, u32::MAX);
+        }
+        self.dials_touched_indices.clear();
 
         for bucket in &mut self.forward_buckets {
             bucket.clear();
@@ -228,11 +211,14 @@ impl DialsBiDirDirectedRouter {
             bucket.clear();
         }
 
-        self.forward_distance[start_node] = 0;
-        self.reverse_distance[goal_node] = 0;
+        self.forward_data[start_node].0 = 0;
+        self.reverse_data[goal_node].0 = 0;
 
         self.forward_buckets[0].push(start_node);
         self.reverse_buckets[0].push(goal_node);
+
+        self.dials_touched_indices.insert(start_node);
+        self.dials_touched_indices.insert(goal_node);
 
         let mut forward_layer: u32 = 0;
         let mut reverse_layer: u32 = 0;
@@ -260,28 +246,27 @@ impl DialsBiDirDirectedRouter {
 
                 if let Some(current_node) = next_forward_node {
                     made_progress = true;
-                    let current_distance = self.forward_distance[current_node];
+                    let current_distance = self.forward_data[current_node].0;
 
                     // forward side can only help if reverse side can still contribute
                     let forward_cap = best_distance.saturating_sub(reverse_layer);
 
                     for &(neighbor, weight_index) in &self.outbound[current_node] {
                         let weight = weights[weight_index];
-                        let new_distance = current_distance + weight;
+                        let new_distance = current_distance + weight as u32;
 
-                        if new_distance < self.forward_distance[neighbor]
+                        if new_distance < self.forward_data[neighbor].0
                             && new_distance < forward_cap
-                            && new_distance < cutoff
                         {
-                            self.forward_distance[neighbor] = new_distance;
-                            self.forward_predecessor[neighbor] = current_node as u32;
+                            self.dials_touched_indices.insert(neighbor);
+                            self.forward_data[neighbor] = (new_distance, current_node as u32);
                             self.forward_buckets[(new_distance as usize) & MAX_WEIGHT]
                                 .push(neighbor);
                         }
                     }
 
-                    if self.reverse_distance[current_node] != u32::MAX {
-                        let candidate = current_distance + self.reverse_distance[current_node];
+                    if self.reverse_data[current_node].0 != u32::MAX {
+                        let candidate = current_distance + self.reverse_data[current_node].0;
                         if candidate < best_distance {
                             best_distance = candidate;
                             best_meet_node = Some(current_node);
@@ -304,28 +289,27 @@ impl DialsBiDirDirectedRouter {
 
                 if let Some(current_node) = next_reverse_node {
                     made_progress = true;
-                    let current_distance = self.reverse_distance[current_node];
+                    let current_distance = self.reverse_data[current_node].0;
 
                     // reverse side can only help if forward side can still contribute
                     let reverse_cap = best_distance.saturating_sub(forward_layer);
 
                     for &(neighbor, weight_index) in &self.inbound[current_node] {
                         let weight = weights[weight_index];
-                        let new_distance = current_distance + weight;
+                        let new_distance = current_distance + weight as u32;
 
-                        if new_distance < self.reverse_distance[neighbor]
+                        if new_distance < self.reverse_data[neighbor].0
                             && new_distance < reverse_cap
-                            && new_distance < cutoff
                         {
-                            self.reverse_distance[neighbor] = new_distance;
-                            self.reverse_predecessor[neighbor] = current_node as u32;
+                            self.dials_touched_indices.insert(neighbor);
+                            self.reverse_data[neighbor] = (new_distance, current_node as u32);
                             self.reverse_buckets[(new_distance as usize) & MAX_WEIGHT]
                                 .push(neighbor);
                         }
                     }
 
-                    if self.forward_distance[current_node] != u32::MAX {
-                        let candidate = current_distance + self.forward_distance[current_node];
+                    if self.forward_data[current_node].0 != u32::MAX {
+                        let candidate = current_distance + self.forward_data[current_node].0;
                         if candidate < best_distance {
                             best_distance = candidate;
                             best_meet_node = Some(current_node);
@@ -338,290 +322,29 @@ impl DialsBiDirDirectedRouter {
                 break;
             }
 
-            if let Some(_) = best_meet_node {
-                if forward_layer + reverse_layer >= best_distance {
-                    break;
-                }
+            if best_meet_node.is_some() && (forward_layer + reverse_layer >= best_distance) {
+                break;
             }
         }
 
         best_meet_node.map(|m| (best_distance, m))
     }
 
-    // // Type-2 #4 Implementation is comparable to base. Need to further analyze.
-    // // It's a wash benchwise for up to 300 pairs. Keeping for reference right now.
-    // pub fn dials_path_bidir_directed(
-    //     &mut self,
-    //     weights: &[u32],
-    //     start_node: usize,
-    //     goal_node: usize,
-    //     cutoff: u32,
-    // ) -> Option<(u32, usize)> {
-    //     const MAX_WEIGHT: usize = 3;
-
-    //     let num_nodes = self.exploration_data.num_nodes;
-    //     if start_node >= num_nodes || goal_node >= num_nodes {
-    //         return None;
-    //     }
-    //     if start_node == goal_node {
-    //         return Some((0, start_node));
-    //     }
-
-    //     self.forward_distance.fill(u32::MAX);
-    //     self.reverse_distance.fill(u32::MAX);
-    //     self.forward_predecessor.fill(u32::MAX);
-    //     self.reverse_predecessor.fill(u32::MAX);
-
-    //     for bucket in &mut self.forward_buckets {
-    //         bucket.clear();
-    //     }
-    //     for bucket in &mut self.reverse_buckets {
-    //         bucket.clear();
-    //     }
-
-    //     self.forward_distance[start_node] = 0;
-    //     self.reverse_distance[goal_node] = 0;
-
-    //     self.forward_buckets[0].push(start_node);
-    //     self.reverse_buckets[0].push(goal_node);
-
-    //     let mut forward_layer: u32 = 0;
-    //     let mut reverse_layer: u32 = 0;
-
-    //     let mut forward_bucket_index: usize = 0;
-    //     let mut reverse_bucket_index: usize = 0;
-
-    //     let mut best_distance = cutoff;
-    //     let mut best_meet_node: Option<usize> = None;
-
-    //     // frontier size tracking
-    //     let mut forward_pending: usize = 1;
-    //     let mut reverse_pending: usize = 1;
-
-    //     loop {
-    //         let mut made_progress = false;
-
-    //         // decide which side to expand first
-    //         let expand_forward_first = forward_pending <= reverse_pending;
-
-    //         if expand_forward_first {
-    //             // ---------- FORWARD ----------
-    //             if forward_layer < best_distance {
-    //                 let next_forward_node = loop {
-    //                     if let Some(node) = self.forward_buckets[forward_bucket_index].pop() {
-    //                         forward_pending -= 1;
-    //                         break Some(node);
-    //                     }
-    //                     forward_layer += 1;
-    //                     if forward_layer >= best_distance {
-    //                         break None;
-    //                     }
-    //                     forward_bucket_index = (forward_bucket_index + 1) & MAX_WEIGHT;
-    //                 };
-
-    //                 if let Some(current_node) = next_forward_node {
-    //                     if self.forward_distance[current_node] != forward_layer {
-    //                         continue;
-    //                     }
-    //                     made_progress = true;
-    //                     let current_distance = self.forward_distance[current_node];
-    //                     let forward_cap = best_distance.saturating_sub(reverse_layer);
-
-    //                     for &(neighbor, weight_index) in &self.outbound[current_node] {
-    //                         let weight = weights[weight_index];
-    //                         let new_distance = current_distance + weight;
-
-    //                         if new_distance < self.forward_distance[neighbor]
-    //                             && new_distance < forward_cap
-    //                             && new_distance < cutoff
-    //                         {
-    //                             self.forward_distance[neighbor] = new_distance;
-    //                             self.forward_predecessor[neighbor] = current_node as u32;
-    //                             self.forward_buckets[(new_distance as usize) & MAX_WEIGHT]
-    //                                 .push(neighbor);
-    //                             forward_pending += 1;
-    //                         }
-    //                     }
-
-    //                     if self.reverse_distance[current_node] != u32::MAX {
-    //                         let candidate = current_distance + self.reverse_distance[current_node];
-    //                         if candidate < best_distance {
-    //                             best_distance = candidate;
-    //                             best_meet_node = Some(current_node);
-    //                         }
-    //                     }
-    //                 }
-    //             }
-
-    //             // ---------- REVERSE ----------
-    //             if reverse_layer < best_distance {
-    //                 let next_reverse_node = loop {
-    //                     if let Some(node) = self.reverse_buckets[reverse_bucket_index].pop() {
-    //                         reverse_pending -= 1;
-    //                         break Some(node);
-    //                     }
-    //                     reverse_layer += 1;
-    //                     if reverse_layer >= best_distance {
-    //                         break None;
-    //                     }
-    //                     reverse_bucket_index = (reverse_bucket_index + 1) & MAX_WEIGHT;
-    //                 };
-
-    //                 if let Some(current_node) = next_reverse_node {
-    //                     if self.reverse_distance[current_node] != reverse_layer {
-    //                         continue;
-    //                     }
-    //                     made_progress = true;
-    //                     let current_distance = self.reverse_distance[current_node];
-    //                     let reverse_cap = best_distance.saturating_sub(forward_layer);
-
-    //                     for &(neighbor, weight_index) in &self.inbound[current_node] {
-    //                         let weight = weights[weight_index];
-    //                         let new_distance = current_distance + weight;
-
-    //                         if new_distance < self.reverse_distance[neighbor]
-    //                             && new_distance < reverse_cap
-    //                             && new_distance < cutoff
-    //                         {
-    //                             self.reverse_distance[neighbor] = new_distance;
-    //                             self.reverse_predecessor[neighbor] = current_node as u32;
-    //                             self.reverse_buckets[(new_distance as usize) & MAX_WEIGHT]
-    //                                 .push(neighbor);
-    //                             reverse_pending += 1;
-    //                         }
-    //                     }
-
-    //                     if self.forward_distance[current_node] != u32::MAX {
-    //                         let candidate = current_distance + self.forward_distance[current_node];
-    //                         if candidate < best_distance {
-    //                             best_distance = candidate;
-    //                             best_meet_node = Some(current_node);
-    //                         }
-    //                     }
-    //                 }
-    //             }
-    //         } else {
-    //             // ---------- REVERSE ----------
-    //             if reverse_layer < best_distance {
-    //                 let next_reverse_node = loop {
-    //                     if let Some(node) = self.reverse_buckets[reverse_bucket_index].pop() {
-    //                         reverse_pending -= 1;
-    //                         break Some(node);
-    //                     }
-    //                     reverse_layer += 1;
-    //                     if reverse_layer >= best_distance {
-    //                         break None;
-    //                     }
-    //                     reverse_bucket_index = (reverse_bucket_index + 1) & MAX_WEIGHT;
-    //                 };
-
-    //                 if let Some(current_node) = next_reverse_node {
-    //                     made_progress = true;
-    //                     let current_distance = self.reverse_distance[current_node];
-    //                     let reverse_cap = best_distance.saturating_sub(forward_layer);
-
-    //                     for &(neighbor, weight_index) in &self.inbound[current_node] {
-    //                         let weight = weights[weight_index];
-    //                         let new_distance = current_distance + weight;
-
-    //                         if new_distance < self.reverse_distance[neighbor]
-    //                             && new_distance < reverse_cap
-    //                             && new_distance < cutoff
-    //                         {
-    //                             self.reverse_distance[neighbor] = new_distance;
-    //                             self.reverse_predecessor[neighbor] = current_node as u32;
-    //                             self.reverse_buckets[(new_distance as usize) & MAX_WEIGHT]
-    //                                 .push(neighbor);
-    //                             reverse_pending += 1;
-    //                         }
-    //                     }
-
-    //                     if self.forward_distance[current_node] != u32::MAX {
-    //                         let candidate = current_distance + self.forward_distance[current_node];
-    //                         if candidate < best_distance {
-    //                             best_distance = candidate;
-    //                             best_meet_node = Some(current_node);
-    //                         }
-    //                     }
-    //                 }
-    //             }
-
-    //             // ---------- FORWARD ----------
-    //             if forward_layer < best_distance {
-    //                 let next_forward_node = loop {
-    //                     if let Some(node) = self.forward_buckets[forward_bucket_index].pop() {
-    //                         forward_pending -= 1;
-    //                         break Some(node);
-    //                     }
-    //                     forward_layer += 1;
-    //                     if forward_layer >= best_distance {
-    //                         break None;
-    //                     }
-    //                     forward_bucket_index = (forward_bucket_index + 1) & MAX_WEIGHT;
-    //                 };
-
-    //                 if let Some(current_node) = next_forward_node {
-    //                     made_progress = true;
-    //                     let current_distance = self.forward_distance[current_node];
-    //                     let forward_cap = best_distance.saturating_sub(reverse_layer);
-
-    //                     for &(neighbor, weight_index) in &self.outbound[current_node] {
-    //                         let weight = weights[weight_index];
-    //                         let new_distance = current_distance + weight;
-
-    //                         if new_distance < self.forward_distance[neighbor]
-    //                             && new_distance < forward_cap
-    //                             && new_distance < cutoff
-    //                         {
-    //                             self.forward_distance[neighbor] = new_distance;
-    //                             self.forward_predecessor[neighbor] = current_node as u32;
-    //                             self.forward_buckets[(new_distance as usize) & MAX_WEIGHT]
-    //                                 .push(neighbor);
-    //                             forward_pending += 1;
-    //                         }
-    //                     }
-
-    //                     if self.reverse_distance[current_node] != u32::MAX {
-    //                         let candidate = current_distance + self.reverse_distance[current_node];
-    //                         if candidate < best_distance {
-    //                             best_distance = candidate;
-    //                             best_meet_node = Some(current_node);
-    //                         }
-    //                     }
-    //                 }
-    //             }
-    //         }
-
-    //         if !made_progress {
-    //             break;
-    //         }
-
-    //         if let Some(_) = best_meet_node {
-    //             if forward_layer + reverse_layer >= best_distance {
-    //                 break;
-    //             }
-    //         }
-    //     }
-
-    //     best_meet_node.map(|m| (best_distance, m))
-    // }
-
     pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
         let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
+
+        let pairs = canonicalize_pairs(pairs);
+        let pair_index_to_pair_key = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, &(s, t))| (i, (s, t)))
+            .collect();
 
         let neighbors = self.exploration_data.index_to_neighbors.clone();
         let arc_key_to_weight_index = self.arc_key_to_weight_index.clone();
         let mut weights = self.weights.clone();
 
-        let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
-        let mut used_pairs = vec![false; pairs.len()];
-
-        let mut best_pred_f = vec![u32::MAX; self.forward_predecessor.len()];
-        let mut best_pred_b = vec![u32::MAX; self.reverse_predecessor.len()];
-        let mut best_meet: usize = usize::MAX;
-
-        // All terminals in each pair are paid for in advance so zero-weight
-        // augment their inbound edges now...
+        // All terminals of all pairs are paid for in advance with zero-weight augmentation
         pairs.iter().for_each(|&(s, t)| {
             for &u in &neighbors[s] {
                 weights[arc_key_to_weight_index[&(u, s)]] = 0;
@@ -631,13 +354,26 @@ impl DialsBiDirDirectedRouter {
             }
         });
 
-        for batch in self.generate_pair_batches(&pairs, 50) {
-            let mut active_pairs = batch.to_vec();
+        let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
+        let mut used_pairs = FixedBitSet::with_capacity(pairs.len());
 
+        // Path rebuilding for the best pair of each round of augmentation.
+        // SAFETY: Can not rely on struct's predecessor arrays as they are scratch space.
+        let mut best_forward_data = vec![(u32::MAX, u32::MAX); self.forward_data.len()];
+        let mut best_reverse_data = vec![(u32::MAX, u32::MAX); self.reverse_data.len()];
+        let mut best_meet: usize = usize::MAX;
+
+        let batches =
+            self.batch_generator
+                .generate_pair_index_batches(&pairs, &pair_index_to_pair_key, 50);
+
+        for batch in batches {
             loop {
+                // Extract tightest remaining cutoff from heap (skipping used pairs)
+                // This serves as the starting upper bound for the current batch
                 let mut initial_cutoff = u32::MAX;
                 while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
-                    if !used_pairs[idx] {
+                    if !used_pairs.contains(idx) {
                         initial_cutoff = w as u32;
                         cutoffs_heap.push(Reverse((w, idx)));
                         break;
@@ -645,52 +381,59 @@ impl DialsBiDirDirectedRouter {
                 }
 
                 let mut best_index = usize::MAX;
-                let mut best_pair = None;
                 let mut best_weight = initial_cutoff;
 
-                for (i, &(s, t)) in active_pairs.iter().enumerate() {
+                for &pair_index in &batch {
+                    if used_pairs.contains(pair_index) {
+                        continue;
+                    }
+
+                    let &(s, t) = &pair_index_to_pair_key[&pair_index];
+
                     if let Some((w, meet)) =
                         self.dials_path_bidir_directed(&weights, s, t, best_weight)
                     {
-                        best_index = i;
-                        best_pair = Some((s, t));
+                        best_index = pair_index;
                         best_weight = w;
-
-                        best_pred_f.copy_from_slice(&self.forward_predecessor);
-                        best_pred_b.copy_from_slice(&self.reverse_predecessor);
                         best_meet = meet;
+
+                        // SAFETY: Struct's predecessor arrays are scratch arrays so capture
+                        // them before we overwrite them with the next pair's predecessors
+                        best_forward_data.copy_from_slice(&self.forward_data);
+                        best_reverse_data.copy_from_slice(&self.reverse_data);
+
+                        if w == 0 {
+                            break;
+                        }
                     }
                 }
 
-                if let Some(pair) = best_pair {
-                    active_pairs.swap_remove(best_index);
-
-                    if let Some(original_idx) = pairs.iter().position(|&p| p == pair) {
-                        used_pairs[original_idx] = true;
-                    }
-
-                    let path = self.rebuild_path_bidir_from(
-                        pair.0,
-                        pair.1,
-                        best_meet,
-                        &best_pred_f,
-                        &best_pred_b,
-                    );
-                    ordered_removables.extend(&path);
-
-                    // Zero-weight augmentation to encourage shared paths.
-                    // Once a node is settled it is paid for and all incoming edges are free.
-                    path.iter().for_each(|&v| {
-                        neighbors[v]
-                            .iter()
-                            .for_each(|&u| weights[arc_key_to_weight_index[&(u, v)]] = 0)
-                    });
-                } else {
+                if best_index == usize::MAX {
                     break;
                 }
+                used_pairs.insert(best_index);
+
+                let (s, t) = pair_index_to_pair_key[&best_index];
+                let path = self.rebuild_path_bidir_from(
+                    s,
+                    t,
+                    best_meet,
+                    &best_forward_data,
+                    &best_reverse_data,
+                );
+                ordered_removables.extend(&path);
+
+                // Zero-weight augmentation to encourage shared paths.
+                // Once a node is settled all incoming edges are free.
+                path.iter().for_each(|&v| {
+                    neighbors[v]
+                        .iter()
+                        .for_each(|&u| weights[arc_key_to_weight_index[&(u, v)]] = 0)
+                });
             }
         }
 
+        // Remove duplicates (omit pair terminals)
         let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
         ordered_removables.retain(|&i| seen.insert(i));
         ordered_removables
@@ -703,144 +446,6 @@ mod tests {
 
     use super::*;
     use rand::{Rng, SeedableRng, rngs::StdRng};
-
-    // Leave this for debugging
-    // #[test]
-    // fn debug_directed_dials_super_root() {
-    //     use petgraph::Direction;
-    //     use petgraph::stable_graph::NodeIndex;
-
-    //     let mut router = DialsBiDirDirectedRouter::new(None);
-    //     let ed = &router.exploration_data;
-
-    //     // ------------------------------------------------------------
-    //     // Identify super-root
-    //     // ------------------------------------------------------------
-    //     let super_root_wp = 99999usize;
-    //     let super_root_idx = *ed
-    //         .waypoint_to_index
-    //         .get(&super_root_wp)
-    //         .expect("super_root missing from waypoint_to_index");
-
-    //     println!("=== SUPER ROOT DEBUG ===");
-    //     println!("super_root_idx = {}", super_root_idx);
-
-    //     let graph = &ed.ref_graph;
-
-    //     println!(
-    //         "ref_graph outgoing(super_root) = {}",
-    //         graph
-    //             .neighbors_directed(NodeIndex::new(super_root_idx), Direction::Outgoing)
-    //             .count()
-    //     );
-    //     println!(
-    //         "ref_graph incoming(super_root) = {}",
-    //         graph
-    //             .neighbors_directed(NodeIndex::new(super_root_idx), Direction::Incoming)
-    //             .count()
-    //     );
-
-    //     println!("Incoming arcs into super_root:");
-    //     for n in graph.neighbors_directed(NodeIndex::new(super_root_idx), Direction::Incoming) {
-    //         println!("  {} -> {}", n.index(), super_root_idx);
-    //     }
-
-    //     println!("Outgoing arcs from super_root:");
-    //     for n in graph.neighbors_directed(NodeIndex::new(super_root_idx), Direction::Outgoing) {
-    //         println!("  {} -> {}", super_root_idx, n.index());
-    //     }
-
-    //     // ------------------------------------------------------------
-    //     // Build directed adjacency for Dials
-    //     // ------------------------------------------------------------
-    //     let num_nodes = ed.num_nodes;
-    //     let mut outbound = vec![SmallVec::<[(usize, usize); 4]>::new(); num_nodes];
-    //     let mut inbound = vec![SmallVec::<[(usize, usize); 4]>::new(); num_nodes];
-    //     let mut arc_key_to_weight_index = RapidHashMap::<(usize, usize), usize>::default();
-    //     let mut weights = Vec::<u32>::new();
-
-    //     for tail in graph.node_indices() {
-    //         for head in graph.neighbors_directed(tail, Direction::Outgoing) {
-    //             let tail_idx = tail.index();
-    //             let head_idx = head.index();
-
-    //             let w = graph
-    //                 .node_weight(head)
-    //                 .expect("missing node weight for head");
-
-    //             let w_idx = weights.len();
-    //             weights.push(*w as u32);
-
-    //             arc_key_to_weight_index.insert((tail_idx, head_idx), w_idx);
-    //             outbound[tail_idx].push((head_idx, w_idx));
-    //             inbound[head_idx].push((tail_idx, w_idx));
-    //         }
-    //     }
-
-    //     // ------------------------------------------------------------
-    //     // Print adjacency for node 455 and super_root
-    //     // ------------------------------------------------------------
-    //     let s = 455usize;
-    //     let t = super_root_idx;
-
-    //     println!("\n=== ADJACENCY CHECK ===");
-    //     println!("outbound[{s}] = {:?}", outbound[s]);
-    //     println!("inbound[{t}]  = {:?}", inbound[t]);
-
-    //     // ------------------------------------------------------------
-    //     // Run directed Dials with NO cutoff
-    //     // ------------------------------------------------------------
-    //     println!("\n=== RUNNING DIRECTED DIALS ===");
-
-    //     let cutoff = u32::MAX;
-    //     let res = router.dials_path_bidir_directed(&outbound, &inbound, &weights, s, t, cutoff);
-
-    //     match res {
-    //         Some((w, meet)) => {
-    //             println!("Dials FOUND path {s} -> {t}");
-    //             println!("  cost = {w}");
-    //             println!("  meet = {meet}");
-
-    //             println!("\nForward dist_f:");
-    //             for (i, d) in router.dist_f.iter().enumerate() {
-    //                 if *d != u32::MAX {
-    //                     println!("  {i}: {d}");
-    //                 }
-    //             }
-
-    //             println!("\nBackward dist_b:");
-    //             for (i, d) in router.dist_b.iter().enumerate() {
-    //                 if *d != u32::MAX {
-    //                     println!("  {i}: {d}");
-    //                 }
-    //             }
-
-    //             let path =
-    //                 router.rebuild_path_bidir_from(s, t, meet, &router.pred_f, &router.pred_b);
-
-    //             println!("\nReconstructed path indices: {:?}", path);
-    //         }
-
-    //         None => {
-    //             println!("Dials reports **NO PATH** {s} -> {t}");
-    //             println!("\nForward dist_f (reachable nodes):");
-    //             for (i, d) in router.dist_f.iter().enumerate() {
-    //                 if *d != u32::MAX {
-    //                     println!("  {i}: {d}");
-    //                 }
-    //             }
-
-    //             println!("\nBackward dist_b (reachable nodes):");
-    //             for (i, d) in router.dist_b.iter().enumerate() {
-    //                 if *d != u32::MAX {
-    //                     println!("  {i}: {d}");
-    //                 }
-    //             }
-    //         }
-    //     }
-
-    //     println!("\n=== END DEBUG ===");
-    // }
 
     #[test]
     fn test_pair_shortest_paths() {

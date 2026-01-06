@@ -663,4 +663,57 @@ impl PDBatchGenerator {
 
         batches
     }
+
+    /// When pairs.len is less than batching threshold no batching is done
+    pub fn generate_pair_batches(
+        &mut self,
+        pairs: &[(usize, usize)],
+        batching_threshold: usize,
+    ) -> Vec<SmallVec<[(usize, usize); 4]>> {
+        if pairs.len() <= batching_threshold {
+            vec![
+                pairs
+                    .iter()
+                    .cloned()
+                    .collect::<SmallVec<[(usize, usize); 4]>>(),
+            ]
+        } else {
+            self.primal_dual_batch_generator(pairs)
+        }
+    }
+
+    /// Generates batches of original pair indices (0..pairs.len()).
+    ///
+    /// Requires that:
+    /// - `pairs` is pre-canonicalized (min, max) order.
+    /// - `pair_index_to_pair_key` maps index → canonical pair.
+    ///
+    /// When pairs.len() ≤ batching_threshold, returns a single batch of all indices.
+    pub fn generate_pair_index_batches(
+        &mut self,
+        pairs: &[(usize, usize)],
+        pair_index_to_pair_key: &IntMap<usize, (usize, usize)>,
+        batching_threshold: usize,
+    ) -> Vec<SmallVec<[usize; 4]>> {
+        if pairs.len() <= batching_threshold {
+            return vec![(0..pairs.len()).collect::<SmallVec<[usize; 4]>>()];
+        }
+
+        let pair_key_to_index: RapidHashMap<(usize, usize), usize> = pair_index_to_pair_key
+            .iter()
+            .map(|(&idx, &key)| (key, idx))
+            .collect();
+
+        self.primal_dual_batch_generator(pairs)
+            .into_iter()
+            .map(|batch| batch.iter().map(|key| pair_key_to_index[key]).collect())
+            .collect()
+    }
+}
+
+pub fn canonicalize_pairs(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    pairs
+        .iter()
+        .map(|&(s, t)| if s <= t { (s, t) } else { (t, s) })
+        .collect()
 }

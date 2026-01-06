@@ -11,7 +11,7 @@ fn bench_query(bencher: divan::Bencher) {
     let ed = ExplorationData::load_from_json(None);
     let mut router = DialsBiDirDirectedRouter::new(None);
 
-    let weights = router.weights.clone();
+    let weights = router.weights.iter().map(|&w| w as u8).collect::<Vec<_>>();
 
     // Keep min_path length short to ensure we have enough pairs
     // In order to keep the benchmarks comparative to the others don't include super root
