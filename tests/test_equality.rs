@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 
 use exploration_cch::common::ExplorationData;
-use exploration_cch::dials::DialsRouter;
-use exploration_cch::dials_bidir::DialsBiDirRouter;
 use exploration_cch::dials_bidir_directed::DialsBiDirDirectedRouter;
 use exploration_cch::dials_bidir_directed_dst::DialsBiDirDirectedDSTRouter;
-use exploration_cch::dials_nw_bidir_pd::BidirNodeWeightedDials;
+use exploration_cch::dials_bidir_nodeweighted::DialsBiDirNodeWeightedRouter;
+use exploration_cch::dials_bidir_undirected::DialsBiDirUndirectedRouter;
+use exploration_cch::dials_undirected::DialsUndirectedRouter;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
-use exploration_cch::router_kit::RoutingKitRouter;
+use exploration_cch::routing_kit::RoutingKitRouter;
 
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 8] = [5, 10, 50, 75, 100, 125, 150, 175];
 
@@ -23,11 +23,11 @@ fn test_equality() {
     let ed = ExplorationData::load_from_json(None);
 
     let mut dijkstra_router = DijkstraRouter::new(None);
-    let mut dials_router = DialsRouter::new(None);
-    let mut dials_bidir_router = DialsBiDirRouter::new(None);
+    let mut dials_router = DialsUndirectedRouter::new(None);
+    let mut dials_bidir_router = DialsBiDirUndirectedRouter::new(None);
     let mut dials_bidir_directed_router = DialsBiDirDirectedRouter::new(None);
     let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
-    let mut dials_nw_bidir_pd_router = BidirNodeWeightedDials::new(None);
+    let mut dials_nw_bidir_pd_router = DialsBiDirNodeWeightedRouter::new(None);
     let mut fp_router = FastPathsRouter::new(None);
     let mut rk_router = RoutingKitRouter::new(None);
 

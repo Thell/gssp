@@ -32,11 +32,15 @@ indexmap = { version = "2.12.1", features = ["serde"] }
 fixedbitset = "0.5.7"
 
 [[bench]]
-name = "bench_dials"
+name = "bench_dials_undirected"
 harness = false
 
 [[bench]]
-name = "bench_dials_bidir"
+name = "bench_dials_bidir_undirected"
+harness = false
+
+[[bench]]
+name = "bench_dials_bidir_nodeweighted"
 harness = false
 
 [[bench]]
@@ -45,10 +49,6 @@ harness = false
 
 [[bench]]
 name = "bench_dials_bidir_directed_dst"
-harness = false
-
-[[bench]]
-name = "bench_dials_nw_bidir_pd"
 harness = false
 
 [[bench]]
