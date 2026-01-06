@@ -2,7 +2,9 @@ fn main() {
     divan::main();
 }
 
-use exploration_cch::{common::ExplorationData, dials_bidir::DialsBiDirRouter};
+use exploration_cch::{
+    common::ExplorationData, dials_bidir_undirected::DialsBiDirUndirectedRouter,
+};
 use smallvec::SmallVec;
 
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 11] = [5, 10, 50, 75, 100, 125, 150, 175, 200, 250, 300];
@@ -10,7 +12,7 @@ const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 11] = [5, 10, 50, 75, 100, 125, 150, 17
 #[divan::bench(name = "query_100_random_pairs", sample_count = 1_000)]
 fn bench_query(bencher: divan::Bencher) {
     let ed = ExplorationData::load_from_json(None);
-    let mut router = DialsBiDirRouter::new(None);
+    let mut router = DialsBiDirUndirectedRouter::new(None);
 
     // Keep min_path length short to ensure we have enough pairs
     let pairs = router.exploration_data.generate_pairs(100, false, Some(5));
@@ -47,7 +49,7 @@ fn bench_query(bencher: divan::Bencher) {
     sample_count = 1_000
 )]
 fn bench_greedy_shared_paths(bencher: divan::Bencher, pair_count: usize) {
-    let mut router = DialsBiDirRouter::new(None);
+    let mut router = DialsBiDirUndirectedRouter::new(None);
 
     // Keep min_path length short to ensure we have enough pairs
     let pairs = router
