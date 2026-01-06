@@ -16,7 +16,7 @@ use nohash_hasher::IntSet;
 use rapidhash::RapidHashMap;
 use smallvec::SmallVec;
 
-pub struct DialsRouter {
+pub struct DialsUndirectedRouter {
     pub exploration_data: ExplorationData,
 
     // Reference graph
@@ -31,14 +31,14 @@ pub struct DialsRouter {
     buckets: [Vec<usize>; 4],
 }
 
-impl DialsRouter {
+impl DialsUndirectedRouter {
     pub fn new(path: Option<&str>) -> Self {
         let exploration_data = ExplorationData::load_from_json(path);
         let tail_adj_pos = exploration_data.arc_key_tail_adj_index.clone();
         let batch_generator = PDBatchGenerator::new(&exploration_data);
         let num_nodes = exploration_data.num_nodes;
 
-        DialsRouter {
+        DialsUndirectedRouter {
             exploration_data,
             tail_adj_pos,
             batch_generator,
@@ -285,7 +285,7 @@ mod tests {
     fn test_pair_shortest_paths() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut router = DialsRouter::new(None);
+        let mut router = DialsUndirectedRouter::new(None);
 
         let mut passed_test = true;
         let mut tests_processed = 0;
@@ -365,7 +365,7 @@ mod tests {
     fn test_pairs_are_connected() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut test_router = DialsRouter::new(None);
+        let mut test_router = DialsUndirectedRouter::new(None);
 
         let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
@@ -400,7 +400,7 @@ mod tests {
     fn test_basic_greedy_shortest_shared_paths_correctness() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut router = DialsRouter::new(None);
+        let mut router = DialsUndirectedRouter::new(None);
 
         let test_pairs: Vec<(usize, usize)> =
             vec![(144, 26), (131, 1), (1688, 601), (1683, 302), (952, 301)];
