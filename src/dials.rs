@@ -13,10 +13,14 @@ use std::collections::BinaryHeap;
 
 use super::common::{ExplorationData, PDBatchGenerator};
 use nohash_hasher::IntSet;
+use rapidhash::RapidHashMap;
 use smallvec::SmallVec;
 
 pub struct DialsRouter {
     pub exploration_data: ExplorationData,
+
+    // Reference graph
+    tail_adj_pos: RapidHashMap<(usize, usize), usize>,
 
     // PD generator
     batch_generator: PDBatchGenerator,
@@ -30,15 +34,48 @@ pub struct DialsRouter {
 impl DialsRouter {
     pub fn new(path: Option<&str>) -> Self {
         let exploration_data = ExplorationData::load_from_json(path);
+        let tail_adj_pos = exploration_data.arc_key_tail_adj_index.clone();
         let batch_generator = PDBatchGenerator::new(&exploration_data);
         let num_nodes = exploration_data.num_nodes;
 
         DialsRouter {
             exploration_data,
+            tail_adj_pos,
             batch_generator,
             distances: vec![u32::MAX; num_nodes],
             predecessors: vec![u32::MAX; num_nodes],
             buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
+        }
+    }
+
+    pub fn generate_cutoff_heap(
+        &mut self,
+        pairs: &[(usize, usize)],
+    ) -> BinaryHeap<Reverse<(usize, usize)>> {
+        let mut cutoffs_heap = BinaryHeap::new();
+        for (i, &(s, t)) in pairs.iter().enumerate() {
+            let fp_weight = self.exploration_data.query_idx_distance(s, t);
+            cutoffs_heap.push(Reverse((fp_weight, i)));
+        }
+
+        cutoffs_heap
+    }
+
+    /// When pairs.len is less than batching threshold no batching is done
+    pub fn generate_pair_batches(
+        &mut self,
+        pairs: &[(usize, usize)],
+        batching_threshold: usize,
+    ) -> Vec<SmallVec<[(usize, usize); 4]>> {
+        if pairs.len() <= batching_threshold {
+            vec![
+                pairs
+                    .iter()
+                    .cloned()
+                    .collect::<SmallVec<[(usize, usize); 4]>>(),
+            ]
+        } else {
+            self.batch_generator.primal_dual_batch_generator(pairs)
         }
     }
 
@@ -169,55 +206,31 @@ impl DialsRouter {
             return Vec::new();
         }
 
-        let mut cutoffs_heap = BinaryHeap::new();
-        for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_weight = self.exploration_data.query_idx_distance(s, t);
-            cutoffs_heap.push(Reverse((fp_weight, i)));
-        }
-
-        let mut adj = self.exploration_data.index_to_weighted_neighbors.clone();
-        let tail_adj_pos = self.exploration_data.arc_key_tail_adj_index.clone();
-
-        let pair_batches: Vec<SmallVec<[(usize, usize); 4]>>;
-        if pairs.len() <= 50 {
-            pair_batches = vec![
-                pairs
-                    .iter()
-                    .cloned()
-                    .collect::<SmallVec<[(usize, usize); 4]>>(),
-            ];
-        } else {
-            pair_batches = self.batch_generator.primal_dual_batch_generator(pairs);
-        }
-
-        let mut best_pred = vec![u32::MAX; self.predecessors.len()];
         let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
+
+        let neighbors = self.exploration_data.index_to_neighbors.clone();
+        let mut adj = self.exploration_data.index_to_weighted_neighbors.clone();
+        let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
         let mut used_pairs = vec![false; pairs.len()];
 
-        for batch in pair_batches {
+        let mut best_pred = vec![u32::MAX; self.predecessors.len()];
+
+        for batch in self.generate_pair_batches(&pairs, 50) {
             let mut active_pairs = batch.to_vec();
 
             loop {
-                let mut best_index = usize::MAX;
-                let mut best_pair = None;
-
                 let mut initial_cutoff = u32::MAX;
-                let mut heap_entry_found = false;
                 while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
                     if !used_pairs[idx] {
                         initial_cutoff = w as u32;
                         cutoffs_heap.push(Reverse((w, idx)));
-                        heap_entry_found = true;
                         break;
                     }
                 }
 
-                if !heap_entry_found && active_pairs.is_empty() {
-                    break;
-                }
-
+                let mut best_index = usize::MAX;
+                let mut best_pair = None;
                 let mut best_weight = initial_cutoff;
-                let mut best_original_pair_idx = usize::MAX;
 
                 for (i, &(s, t)) in active_pairs.iter().enumerate() {
                     if let Some(w) = self.dials_path(&adj, s, t, best_weight) {
@@ -226,30 +239,32 @@ impl DialsRouter {
                         best_weight = w;
 
                         best_pred.copy_from_slice(&self.predecessors);
-
-                        if let Some(original_idx) = pairs.iter().position(|&p| p == (s, t)) {
-                            best_original_pair_idx = original_idx;
-                        }
                     }
                 }
 
                 if let Some(pair) = best_pair {
                     active_pairs.swap_remove(best_index);
 
-                    if best_original_pair_idx != usize::MAX {
-                        used_pairs[best_original_pair_idx] = true;
+                    if let Some(original_idx) = pairs.iter().position(|&p| p == pair) {
+                        used_pairs[original_idx] = true;
                     }
 
                     let path = self.rebuild_path_from(&best_pred, &pair);
                     ordered_removables.extend(&path);
 
-                    for window in path.windows(2) {
-                        let &[u, v] = window else { continue };
-                        let v_adj_pos = tail_adj_pos[&(u, v)];
-                        let u_adj_pos = tail_adj_pos[&(v, u)];
-                        adj[u][v_adj_pos].1 = 0;
-                        adj[v][u_adj_pos].1 = 0;
+                    for v in path {
+                        for &u in neighbors[v].iter() {
+                            let v_adj_pos = self.tail_adj_pos[&(u, v)];
+                            adj[u][v_adj_pos].1 = 0;
+                        }
                     }
+                    // for window in path.windows(2) {
+                    //     let &[u, v] = window else { continue };
+                    //     let v_adj_pos = self.tail_adj_pos[&(u, v)];
+                    //     let u_adj_pos = self.tail_adj_pos[&(v, u)];
+                    //     adj[u][v_adj_pos].1 = 0;
+                    //     adj[v][u_adj_pos].1 = 0;
+                    // }
                 } else {
                     break;
                 }
@@ -265,7 +280,6 @@ impl DialsRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{Rng, SeedableRng, rngs::StdRng};
 
     #[test]
     fn test_pair_shortest_paths() {
@@ -273,22 +287,16 @@ mod tests {
 
         let mut router = DialsRouter::new(None);
 
-        let idx_to_wp = ed.index_to_waypoint.clone();
-        let num_nodes = ed.num_nodes;
-
-        let mut rng = StdRng::seed_from_u64(9999);
         let mut passed_test = true;
         let mut tests_processed = 0;
         let mut total_failures = 0;
-        let num_tests = 2_000;
         let mut gap_greater_than_1_count = 0;
 
-        for i in 0..num_tests {
-            let s_idx = rng.random_range(0..num_nodes);
-            let t_idx = rng.random_range(0..num_nodes);
-
-            let s_wp = idx_to_wp[&s_idx];
-            let t_wp = idx_to_wp[&t_idx];
+        let num_tests = 2_000;
+        let wp_pairs_vec = ed.generate_pairs(num_tests, false, None);
+        for (i, &(s_wp, t_wp)) in wp_pairs_vec.iter().enumerate() {
+            let s_idx = ed.waypoint_to_index[&s_wp];
+            let t_idx = ed.waypoint_to_index[&t_wp];
 
             // Test isolatation
             // if i != 221 {
@@ -346,8 +354,10 @@ mod tests {
             }
         }
 
-        println!("total failures: {} of {}", total_failures, tests_processed);
-        println!("gap greater than 1 count: {}", gap_greater_than_1_count);
+        if !passed_test {
+            println!("total failures: {} of {}", total_failures, tests_processed);
+            println!("gap greater than 1 count: {}", gap_greater_than_1_count);
+        }
         assert!(passed_test);
     }
 
@@ -357,7 +367,7 @@ mod tests {
 
         let mut test_router = DialsRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, None);
+        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))

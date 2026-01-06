@@ -1,11 +1,11 @@
 // common.rs
 
-use std::{collections::HashMap, fmt, fs};
+use std::{collections::HashMap, fmt};
 
 use fast_paths::{FastGraph, InputGraph, Params, PathCalculator};
 use indexmap::IndexMap;
 use nohash_hasher::{BuildNoHashHasher, IntMap, IntSet};
-use petgraph::{algo::astar, graph::NodeIndex, prelude::StableDiGraph};
+use petgraph::{Direction, algo::astar, graph::NodeIndex, prelude::StableDiGraph};
 use rand::Rng;
 use rapidhash::{RapidHashMap, RapidHashSet};
 use smallvec::SmallVec;
@@ -53,9 +53,15 @@ pub struct ExplorationData {
     pub arc_key_to_index: HashMap<(usize, usize), usize>,
     pub arc_index_to_key: HashMap<usize, (usize, usize)>,
     pub arc_key_tail_adj_index: RapidHashMap<(usize, usize), usize>,
+    pub rev_index_to_weighted_neighbors: Vec<SmallVec<[(usize, usize); 4]>>,
+    pub rev_arc_key_tail_adj_index: RapidHashMap<(usize, usize), usize>,
     pub input_graph: InputGraph,
     pub fast_graph: FastGraph,
     pub calc: PathCalculator, // doesn't implement Clone or Debug so we have to make our own.
+    pub dir_outbound: Vec<SmallVec<[(usize, usize); 4]>>,
+    pub dir_inbound: Vec<SmallVec<[(usize, usize); 4]>>,
+    pub dir_weights: Vec<u32>,
+    pub dir_arc_key_to_weight_index: RapidHashMap<(usize, usize), usize>,
 }
 
 impl fmt::Debug for ExplorationData {
@@ -77,9 +83,24 @@ impl fmt::Debug for ExplorationData {
             .field("arc_key_to_index", &self.arc_key_to_index)
             .field("arc_index_to_key", &self.arc_index_to_key)
             .field("arc_key_tail_adj_index", &self.arc_key_tail_adj_index)
+            .field(
+                "rev_index_to_weighted_neighbors",
+                &self.index_to_weighted_neighbors,
+            )
+            .field(
+                "rev_arc_key_tail_adj_index",
+                &self.rev_arc_key_tail_adj_index,
+            )
             .field("input_graph", &self.input_graph)
             .field("fast_graph", &self.fast_graph)
             .field("calc", &"PathCalculator(...)")
+            .field("dir_outbound", &self.dir_outbound)
+            .field("dir_inbound", &self.dir_inbound)
+            .field("dir_weights", &self.dir_weights)
+            .field(
+                "dir_arc_key_to_weight_index",
+                &self.dir_arc_key_to_weight_index,
+            )
             .finish()
     }
 }
@@ -101,17 +122,29 @@ impl Clone for ExplorationData {
             arc_key_to_index: self.arc_key_to_index.clone(),
             arc_index_to_key: self.arc_index_to_key.clone(),
             arc_key_tail_adj_index: self.arc_key_tail_adj_index.clone(),
+            rev_index_to_weighted_neighbors: self.index_to_weighted_neighbors.clone(),
+            rev_arc_key_tail_adj_index: self.rev_arc_key_tail_adj_index.clone(),
             input_graph: self.input_graph.clone(),
             fast_graph: cloned_fast_graph.clone(),
             calc: fast_paths::create_calculator(&cloned_fast_graph),
+            dir_outbound: self.dir_outbound.clone(),
+            dir_inbound: self.dir_inbound.clone(),
+            dir_weights: self.dir_weights.clone(),
+            dir_arc_key_to_weight_index: self.dir_arc_key_to_weight_index.clone(),
         }
     }
 }
 
 impl ExplorationData {
     pub fn load_from_json(path: Option<&str>) -> Self {
-        let path = path.unwrap_or("data/clean_exploration.json");
-        let raw = fs::read_to_string(path).expect("missing JSON");
+        // Default relative path inside the crate
+        let rel = path.unwrap_or("data/clean_exploration.json");
+
+        // Absolute path based on Cargo.toml location
+        let abs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+
+        let raw =
+            std::fs::read_to_string(&abs).unwrap_or_else(|_| panic!("missing JSON at {:?}", abs));
 
         let nodes_map: IndexMap<String, ExplorationNodeDataInternal> =
             serde_json::from_str(&raw).expect("invalid JSON");
@@ -155,6 +188,20 @@ impl ExplorationData {
                 valid_node_ids = IntSet::from_iter(nodes.iter().map(|n| n.waypoint_key));
             }
         }
+
+        // TESTING: Add super_terminal node
+        nodes.push(ExplorationNodeData {
+            waypoint_key: 99999,
+            need_exploration_point: 0,
+            is_base_town: true,
+            link_list: vec![],
+            extra: HashMap::new(),
+            position: Position {
+                x: 0.,
+                y: 0.,
+                z: 0.,
+            },
+        });
 
         let num_nodes = nodes.len();
         let mut max_weight = 0;
@@ -229,6 +276,21 @@ impl ExplorationData {
             }
         }
 
+        let mut rev_index_to_weighted_neighbors =
+            vec![SmallVec::<[(usize, usize); 4]>::new(); index_to_weighted_neighbors.len()];
+        let mut rev_arc_key_tail_adj_index = RapidHashMap::<(usize, usize), usize>::default();
+        for u in 0..index_to_weighted_neighbors.len() {
+            for &(v, w) in &index_to_weighted_neighbors[u] {
+                rev_index_to_weighted_neighbors[v].push((u, w));
+            }
+        }
+        for (v_idx, rev_neighbors) in rev_index_to_weighted_neighbors.iter().enumerate() {
+            for (pos, (u_idx, _)) in rev_neighbors.iter().enumerate() {
+                // reverse edge is (v <- u)
+                rev_arc_key_tail_adj_index.insert((v_idx, *u_idx), pos);
+            }
+        }
+
         // Third pass: populate edge data use head node weights
         for node_data in nodes.iter() {
             let u_wp = node_data.waypoint_key;
@@ -241,6 +303,22 @@ impl ExplorationData {
                 arc_key_to_index.insert((u_wp, v_wp), edge_idx.index());
                 arc_index_to_key.insert(edge_idx.index(), (u_wp, v_wp));
             }
+        }
+
+        // Testing add edges for super root
+        let super_root_index = waypoint_to_index[&99999];
+        assert!(ref_graph.contains_node(NodeIndex::new(super_root_index)));
+        let base_town_indices = nodes.iter().enumerate().filter_map(|(i, node_data)| {
+            if node_data.is_base_town {
+                Some(i)
+            } else {
+                None
+            }
+        });
+        for idx in base_town_indices {
+            let edge_idx =
+                ref_graph.add_edge(NodeIndex::new(idx), NodeIndex::new(super_root_index), 0);
+            arc_key_to_index.insert((idx, super_root_index), edge_idx.index());
         }
 
         // NOTE: fast_paths does not allow zero weight edges.
@@ -264,6 +342,28 @@ impl ExplorationData {
         let fast_graph = fast_paths::prepare_with_params(&input_graph, &params);
         let calc = fast_paths::create_calculator(&fast_graph);
 
+        // NOTE: Directed members for the Dial's BiDir Directed Router
+        let mut dir_outbound = vec![SmallVec::<[(usize, usize); 4]>::new(); num_nodes];
+        let mut dir_inbound = vec![SmallVec::<[(usize, usize); 4]>::new(); num_nodes];
+        let mut dir_weights = Vec::<u32>::new();
+        let mut dir_arc_key_to_weight_index = RapidHashMap::<(usize, usize), usize>::default();
+
+        for tail in ref_graph.node_indices() {
+            for head in ref_graph.neighbors_directed(tail, Direction::Outgoing) {
+                let tail_idx = tail.index();
+                let head_idx = head.index();
+
+                // Node-weight model: cost = weight(head)
+                let w = ref_graph.node_weight(head).unwrap();
+                let w_idx = dir_weights.len();
+                dir_weights.push(*w as u32);
+
+                dir_outbound[tail_idx].push((head_idx, w_idx));
+                dir_inbound[head_idx].push((tail_idx, w_idx));
+                dir_arc_key_to_weight_index.insert((tail_idx, head_idx), w_idx);
+            }
+        }
+
         Self {
             nodes,
             max_weight,
@@ -278,9 +378,15 @@ impl ExplorationData {
             arc_key_to_index,
             arc_index_to_key,
             arc_key_tail_adj_index,
+            rev_index_to_weighted_neighbors,
+            rev_arc_key_tail_adj_index,
             input_graph,
             fast_graph,
             calc,
+            dir_outbound,
+            dir_inbound,
+            dir_weights,
+            dir_arc_key_to_weight_index,
         }
     }
 
@@ -298,16 +404,27 @@ impl ExplorationData {
         .map(|(cost, nodes)| (cost, nodes.into_iter().map(|n| n.index()).collect()))
     }
 
-    pub fn generate_pairs(&self, count: usize, min_cost: Option<usize>) -> Vec<(usize, usize)> {
+    pub fn generate_pairs(
+        &self,
+        count: usize,
+        allow_super_root: bool,
+        min_cost: Option<usize>,
+    ) -> Vec<(usize, usize)> {
         use rand::SeedableRng;
         use rand::rngs::StdRng;
-        let mut rng = StdRng::seed_from_u64(12345);
-        // let mut rng = rand::rng();
+        let mut rng = StdRng::seed_from_u64(37337);
         let mut out = Vec::with_capacity(count);
+        let super_root_index = self.waypoint_to_index[&99999];
 
         while out.len() < count {
             let s_idx = rng.random_range(0..self.num_nodes);
             let t_idx = rng.random_range(0..self.num_nodes);
+            if s_idx == t_idx || s_idx == super_root_index {
+                continue;
+            }
+            if !allow_super_root && t_idx == super_root_index {
+                continue;
+            }
 
             if let Some((_, idx_path)) = self.dijkstra_path(s_idx, t_idx) {
                 let wp_path = self.index_to_waypoint_many(&idx_path);
@@ -345,10 +462,11 @@ impl ExplorationData {
     }
 
     pub fn query_idx_distance(&mut self, start_idx: usize, goal_idx: usize) -> usize {
-        self.calc
-            .calc_path(&self.fast_graph, start_idx, goal_idx)
-            .unwrap()
-            .get_weight()
+        if let Some(path) = self.calc.calc_path(&self.fast_graph, start_idx, goal_idx) {
+            path.get_weight()
+        } else {
+            self.num_nodes * self.max_weight
+        }
     }
 
     pub fn sort_by_distance(&mut self, wp_pairs: &mut [(usize, usize)]) {

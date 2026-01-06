@@ -620,6 +620,17 @@ impl DialsBiDirDirectedRouter {
         let mut best_pred_b = vec![u32::MAX; self.reverse_predecessor.len()];
         let mut best_meet: usize = usize::MAX;
 
+        // All terminals in each pair are paid for in advance so zero-weight
+        // augment their inbound edges now...
+        pairs.iter().for_each(|&(s, t)| {
+            for &u in &neighbors[s] {
+                weights[arc_key_to_weight_index[&(u, s)]] = 0;
+            }
+            for &u in &neighbors[t] {
+                weights[arc_key_to_weight_index[&(u, t)]] = 0;
+            }
+        });
+
         for batch in self.generate_pair_batches(&pairs, 50) {
             let mut active_pairs = batch.to_vec();
 
@@ -674,13 +685,6 @@ impl DialsBiDirDirectedRouter {
                             .iter()
                             .for_each(|&u| weights[arc_key_to_weight_index[&(u, v)]] = 0)
                     });
-                    // for v_idx in path {
-                    //     for &u_idx in self.exploration_data.index_to_neighbors[v_idx].iter() {
-                    //         if let Some(edge_idx) = arc_key_to_weight_index.get(&(u_idx, v_idx)) {
-                    //             weights[*edge_idx] = 0;
-                    //         }
-                    //     }
-                    // }
                 } else {
                     break;
                 }

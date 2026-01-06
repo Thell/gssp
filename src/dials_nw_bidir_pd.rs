@@ -87,6 +87,8 @@ impl BidirNodeWeightedDials {
         }
 
         self.reset();
+        let super_root_index = self.exploration_data.waypoint_to_index[&99999];
+        let goal_is_super_root = goal == super_root_index;
 
         self.dist_f[start] = 0;
         self.dist_b[goal] = 0;
@@ -99,10 +101,14 @@ impl BidirNodeWeightedDials {
         let mut idx_b: usize = 0;
 
         let mut best = cutoff;
+
         let mut meet_node: Option<usize> = None;
+        if goal_is_super_root {
+            meet_node = Some(goal);
+        }
 
         let mut have_f = false;
-        let mut have_b = false;
+        let mut have_b = goal_is_super_root;
 
         loop {
             let mut progressed = false;
@@ -128,6 +134,9 @@ impl BidirNodeWeightedDials {
 
                     // FORWARD
                     for &v in &neighbors[u] {
+                        if v == super_root_index && !goal_is_super_root {
+                            continue;
+                        }
                         let nd = du + node_weight[v]; // cost to arrive at v
                         if nd < self.dist_f[v] && nd < cutoff {
                             self.dist_f[v] = nd;
@@ -147,7 +156,7 @@ impl BidirNodeWeightedDials {
             }
 
             // ---------- BACKWARD ----------
-            if layer_b < best {
+            if layer_b < best && !goal_is_super_root {
                 let node_opt = loop {
                     if let Some(u) = self.buckets_b[idx_b].pop() {
                         break Some(u);
@@ -275,7 +284,13 @@ impl BidirNodeWeightedDials {
             return Vec::new();
         }
 
-        let neighbors = self.exploration_data.index_to_neighbors.clone();
+        let super_root_index = self.exploration_data.waypoint_to_index[&99999];
+        let mut neighbors = self.exploration_data.index_to_neighbors.clone();
+        for (i, n) in neighbors.iter_mut().enumerate() {
+            if self.exploration_data.nodes[i].is_base_town {
+                n.push(super_root_index);
+            }
+        }
         let mut weights = self
             .exploration_data
             .index_to_weight
@@ -390,7 +405,6 @@ impl BidirNodeWeightedDials {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{Rng, SeedableRng, rngs::StdRng};
 
     #[test]
     fn test_pair_shortest_paths() {
@@ -398,25 +412,20 @@ mod tests {
 
         let mut router = BidirNodeWeightedDials::new(None);
 
-        let idx_to_wp = ed.index_to_waypoint.clone();
-        let num_nodes = ed.num_nodes;
-
-        let mut rng = StdRng::seed_from_u64(9999);
         let mut passed_test = true;
         let mut tests_processed = 0;
         let mut total_failures = 0;
-        let num_tests = 2_000;
         let mut gap_greater_than_1_count = 0;
 
-        for i in 0..num_tests {
-            let s_idx = rng.random_range(0..num_nodes);
-            let t_idx = rng.random_range(0..num_nodes);
+        let num_tests = 2_000;
+        let pairs = ed.generate_pairs(num_tests, false, Some(5));
+        for (i, &(s_wp, t_wp)) in pairs.iter().enumerate() {
+            let s_idx = ed.waypoint_to_index[&s_wp];
+            let t_idx = ed.waypoint_to_index[&t_wp];
 
-            let s_wp = idx_to_wp[&s_idx];
-            let t_wp = idx_to_wp[&t_idx];
-
+            // println!("Test [#{}] {} → {}", i, s_wp, t_wp);
             // Test isolatation
-            // if i != 221 {
+            // if i != 1900 {
             //     continue;
             // }
             tests_processed += 1;
@@ -482,7 +491,7 @@ mod tests {
 
         let mut test_router = BidirNodeWeightedDials::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, None);
+        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
@@ -539,6 +548,110 @@ mod tests {
         assert_eq!(
             total_cost, 47,
             "Total exploration cost after shared-path optimization did not match expected value (47)"
+        );
+    }
+
+    #[test]
+    fn test_basic_greedy_shortest_shared_paths_correctness_directed() {
+        let ed = ExplorationData::load_from_json(None);
+
+        // Test basetown waypoints
+        let test_pairs = [(48, 99999), (1136, 653), (1621, 1623)];
+        let test_wps: Vec<usize> = test_pairs
+            .iter()
+            .flat_map(|&(from, to)| vec![from, to])
+            .collect();
+        println!("test_pairs: {test_wps:?}");
+        let test_pairs_costs = ed.waypoint_to_weight_many(&test_wps);
+        println!("test_pairs_costs: {test_pairs_costs:?}");
+
+        let idx_pairs: Vec<(usize, usize)> = test_pairs
+            .iter()
+            .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
+            .collect();
+
+        let mut router = BidirNodeWeightedDials::new(None);
+
+        let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
+
+        let ordered_removables_wp = ed.index_to_waypoint_many(&ordered_removables);
+        println!("ordered_removables_wp: {ordered_removables_wp:?}");
+
+        let mut costs = ed.waypoint_to_weight_many(&ordered_removables_wp);
+        for (s, t) in test_pairs {
+            let s_idx = ed.waypoint_to_index[&s];
+            let t_idx = ed.waypoint_to_index[&t];
+            costs.push(ed.index_to_weight[&s_idx]);
+            costs.push(ed.index_to_weight[&t_idx]);
+        }
+        println!("costs: {costs:?}");
+        let total_cost: usize = costs.iter().sum();
+
+        assert_eq!(
+            total_cost, 17,
+            "Total exploration cost after shared-path optimization did not match expected value"
+        );
+    }
+
+    #[test]
+    fn test_super_root_meet_behavior() {
+        let ed = ExplorationData::load_from_json(None);
+
+        // Test basetown waypoints
+        let test_pairs = [(21, 99999), (303, 99999), (21, 303)];
+        let test_wps: Vec<usize> = test_pairs
+            .iter()
+            .flat_map(|&(from, to)| vec![from, to])
+            .collect();
+        println!("test_pairs: {test_wps:?}");
+        let test_pairs_costs = ed.waypoint_to_weight_many(&test_wps);
+        println!("test_pairs_costs: {test_pairs_costs:?}");
+
+        let idx_pairs: Vec<(usize, usize)> = test_pairs
+            .iter()
+            .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
+            .collect();
+
+        let mut router = BidirNodeWeightedDials::new(None);
+
+        let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
+
+        let ordered_removables_wp = ed.index_to_waypoint_many(&ordered_removables);
+        println!("ordered_removables_wp: {ordered_removables_wp:?}");
+
+        let mut costs = ed.waypoint_to_weight_many(&ordered_removables_wp);
+        println!("pre terminal addition costs: {costs:?}");
+        let mut seen_terminals = IntSet::default();
+        for (s, t) in test_pairs {
+            let s_idx = ed.waypoint_to_index[&s];
+            let t_idx = ed.waypoint_to_index[&t];
+            if !seen_terminals.contains(&s_idx) {
+                costs.push(ed.index_to_weight[&s_idx]);
+                seen_terminals.insert(s_idx);
+            }
+            if !seen_terminals.contains(&t_idx) {
+                costs.push(ed.index_to_weight[&t_idx]);
+                seen_terminals.insert(t_idx);
+            }
+        }
+        println!("post terminal addition costs: {costs:?}");
+        let total_cost: usize = costs.iter().sum();
+
+        if total_cost != 6 {
+            let res_1 = router.query_wp(test_pairs[0].0, test_pairs[0].1).unwrap();
+            let res_1_costs = ed.waypoint_to_weight_many(&res_1);
+            let res_2 = router.query_wp(test_pairs[1].0, test_pairs[1].1).unwrap();
+            let res_2_costs = ed.waypoint_to_weight_many(&res_2);
+            let res_3 = router.query_wp(test_pairs[2].0, test_pairs[2].1).unwrap();
+            let res_3_costs = ed.waypoint_to_weight_many(&res_3);
+            println!("query_wp result_1: {res_1:?} costs: {res_1_costs:?}");
+            println!("query_wp result_2: {res_2:?} costs: {res_2_costs:?}");
+            println!("query_wp result_3: {res_3:?} costs: {res_3_costs:?}");
+        }
+
+        assert_eq!(
+            total_cost, 6,
+            "Total exploration cost after shared-path optimization did not match expected value (6)"
         );
     }
 }

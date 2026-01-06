@@ -76,6 +76,8 @@ impl FastPathsRouter {
             return Vec::new();
         }
 
+        let neighbors = self.exploration_data.index_to_neighbors.clone();
+
         let mut active_pairs = pairs.clone();
 
         // Smaller values mean slower queries, more shortcuts, but a faster preparation.
@@ -101,16 +103,23 @@ impl FastPathsRouter {
         {
             active_pairs.swap_remove(i);
 
-            let path_nodes = shortest_path.get_nodes();
-            ordered_removables.extend(path_nodes);
+            let path = shortest_path.get_nodes();
+            ordered_removables.extend(path);
 
             input_graph.thaw();
-            for window in path_nodes.windows(2) {
-                // NOTE: fast_paths does not allow zero weight edges
-                // so we use a nominal weight of 1 which is the reduced 'zero weight' edge cost
-                // after the initial scaling by weight_factor was applied to the input graph.
-                // This is not ideal as the hop count becomes a part of the weight, but it works.
-                input_graph.add_edge_bidir(window[0], window[1], 1);
+            // for window in path_nodes.windows(2) {
+            //     // NOTE: fast_paths does not allow zero weight edges
+            //     // so we use a nominal weight of 1 which is the reduced 'zero weight' edge cost
+            //     // after the initial scaling by weight_factor was applied to the input graph.
+            //     // This is not ideal as the hop count becomes a part of the weight, but it works.
+            //     input_graph.add_edge_bidir(window[0], window[1], 1);
+            // }
+            // Zero-weight augmentation to encourage shared paths.
+            // Once a node is settled it is paid for and all incoming edges are free.
+            for &v in path {
+                for &u in &neighbors[v] {
+                    input_graph.add_edge(u, v, 1);
+                }
             }
             input_graph.freeze();
 
@@ -201,7 +210,7 @@ mod tests {
 
         let mut test_router = FastPathsRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, None);
+        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))

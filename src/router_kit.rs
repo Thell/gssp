@@ -96,6 +96,8 @@ impl RoutingKitRouter {
             return Vec::new();
         }
 
+        let neighbors = self.exploration_data.index_to_neighbors.clone();
+
         let mut active_pairs = pairs.to_owned();
         let mut metric = CCHMetric::new(&self.cch, self.weights.clone());
         let mut updater = CCHMetricPartialUpdater::new(&self.cch);
@@ -128,13 +130,12 @@ impl RoutingKitRouter {
                 // every time __and__ faster than directly extending the updates_map.
                 // (apply expects `T: IntoIterator<Item = (&'b u32, &'b u32)>`)
                 let mut updates = Vec::with_capacity(path.len() * 2);
-                updates.extend(path.windows(2).flat_map(|window| {
-                    let u = window[0];
-                    let v = window[1];
-                    let arc_id_uv = self.arc_ids[&(u, v)];
-                    let arc_id_vu = self.arc_ids[&(v, u)];
-                    [(arc_id_uv, 0), (arc_id_vu, 0)]
-                }));
+                for v in path {
+                    for &u in neighbors[v as usize].iter() {
+                        let arc_id = self.arc_ids[&(u as u32, v)];
+                        updates.push((arc_id, 0));
+                    }
+                }
                 updates_map.extend(updates);
                 updater.apply(&mut metric, &updates_map);
             }
@@ -223,7 +224,7 @@ mod tests {
 
         let mut test_router = RoutingKitRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, None);
+        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))

@@ -1,0 +1,42 @@
+CH  => Contraction Hierarchy (Rust FastPaths crate)
+CCH => Customizable Contraction Hierarchy (C++ RoutingKit library via Rust RoutingKit crate)
+Dials => Dijkstra's algorithm with Monotone Buckets (Rust custom implementations)
+Dijkstra => Dijkstra's algorithm (via Rust PetGraph crate using A* without heuristics)
+
+query_100_random_pairs
+├─ CH                         │ 86.53 µs │
+├─ CCH                        │ 388.7 µs │
+├─ dials_bidir_undirected     │ 426.5 µs │
+├─ dials_bidir_directed       │ 435.0 µs │
+├─ dials_bidir_directed_dst¹  │ 452.0 µs │
+├─ dials_bidir_nodeweighted   │ 449.5 µs │
+├─ dials_undirected           │ 582.3 µs │
+╰─ dijkstra                   │ 2.414 ms │
+
+¹ Same direct query code as the non-dst version
+
+greedy_shared_shortest_paths
+│                             │ 5        │ 10       │ 50       │ 75       │ 100      │ 125      │ 150      │ 175      │ 200      │ 250      │ 300      │ Total
+│                             │          │          │          │          │          │          │          │          │          │          │          │
+├─ dials_bidir_undirected     │ 88.93 µs │ 178.4 µs │ 1.304 ms │ 2.128 ms │ 1.973 ms │ 3.201 ms │ 3.683 ms │ 5.151 ms │ 5.677 ms │ 6.934 ms │ 12.46 ms │ 0.043 s
+├─ dials_bidir_directed_dst   │ 111.6 µs │ 257.1 µs │ 1.925 ms │ 2.528 ms │ 2.212 ms │ 4.109 ms │ 5.505 ms │ 4.251 ms │ 4.832 ms │ 5.276 ms │ 12.59 ms │ 0.044 s
+├─ dials_bidir_directed       │ 69.46 µs │ 184.0 µs │ 1.415 ms │ 2.278 ms │ 2.222 ms │ 4.448 ms │ 6.652 ms │ 5.299 ms │ 6.673 ms │ 9.039 ms │ 22.10 ms │ 0.060 s
+├─ dials_bidir_nodeweighted   │ 76.18 µs │ 197.6 µs │ 1.370 ms │ 2.304 ms │ 2.582 ms │ 4.942 ms │ 6.653 ms │ 7.416 ms │ 8.833 ms │ 12.81 ms │ 22.49 ms │ 0.070 s
+├─ dials_undirected           │ 70.52 µs │ 211.7 µs │ 2.654 ms │ 3.806 ms │ 4.705 ms │ 11.8 ms  │ 15.75 ms │ 16.60 ms │ 22.52 ms │ 37.25 ms │ 66.69 ms │ 0.182 s
+├─ CCH                        │ 1.250 ms │ 1.833 ms │ 9.638 ms │ 17.55 ms │ 28.03 ms │ 41.26 ms │ 58.87 ms │ 77.50 ms │ 99.67 ms │ 153.6 ms │ 219.3 ms │ 0.709 s
+├─ CH                         │ 4.541 ms │ 6.619 ms │ 32.16 ms │ 50.92 ms │ 70.00 ms │ 91.01 ms │ 116.4 ms │ 143.1 ms │ 173.0 ms │ 233.5 ms │ 301.7 ms │ 1.223 s
+╰─ dijkstra                   │ 574.6 µs │ 2.514 ms │ 64.10 ms │ 144.4 ms │ 261.3 ms │ 416.9 ms │ 609.2 ms │ 855.9 ms │ 1.104 s  │ 1.767 s  │ 2.538 s  │ 7.764 s │ 
+ 
+Approximation Cost: Lower Value is better
+│                             │ 5   │ 10   │ 50   │ 75   │ 100  │ 125  │ 150  │ 175 │ Total │
+│                             │     │      │      │      │      │      │      │     │       │
+├─ CH                         │ 73¹ │ 125¹ │ 203  │ 236  │ 248  │ 253  │ 240¹ │ 242 │ 1,619 │
+├─ CCH                        │ 73¹ │ 125¹ │ 202  │ 234  │ 246¹ │ 250¹ │ 247  │ 245 │ 1,622 │
+├─ dijkstra                   │ 79  │ 126  │ 201¹ │ 231  │ 249  │ 250¹ │ 245  │ 245 │ 1,626 │
+├─ dials_bidir_directed       │ 79  │ 125¹ │ 202  │ 227¹ │ 255  │ 251  │ 248  │ 242 │ 1,629 │
+├─ dials_bidir_directed_dst   │ 79  │ 125¹ │ 204  │ 227¹ │ 255  │ 254  │ 248  │ 241¹│ 1,633 │
+├─ dials_bidir_nodeweighted   │ 79  │ 126  │ 201¹ │ 233  │ 259  │ 256  │ 253  │ 249 │ 1,656 │
+├─ dials_undirected           │ 79  │ 126  │ 202  │ 232  │ 264  │ 262  │ 256  │ 249 │ 1,670 │
+╰─ dials_bidir_undirected     │ 79  │ 126  │ 202  │ 229  │ 269  │ 258  │ 264  │ 257 │ 1,684 │
+
+¹ Lowest value for pair size

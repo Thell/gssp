@@ -9,42 +9,9 @@ use petgraph::stable_graph::StableDiGraph;
 
 use crate::common::ExplorationData;
 
-pub trait InstrumentedGreedy {
-    fn log_pair_weights(&self, pairs: &[(usize, usize)], graph: &StableDiGraph<usize, usize>);
-    fn log_selected_pair(&self, pair: (usize, usize), weight: usize);
-    fn log_selected_path(&self, path: &[NodeIndex]);
-    fn log_augmented_edges(&self, path: &[NodeIndex]);
-}
-
 pub struct DijkstraRouter {
     pub exploration_data: ExplorationData,
     pub graph: StableDiGraph<usize, usize>,
-}
-
-impl InstrumentedGreedy for DijkstraRouter {
-    fn log_pair_weights(&self, pairs: &[(usize, usize)], graph: &StableDiGraph<usize, usize>) {
-        println!("pair weights:");
-        for &(s, t) in pairs {
-            let w = self.dijkstra_path(graph, s, t).map(|(w, _)| w);
-            println!("  ({s}, {t}) -> {:?}", w);
-        }
-    }
-
-    fn log_selected_pair(&self, pair: (usize, usize), weight: usize) {
-        println!("selected pair: {:?} with weight {}", pair, weight);
-    }
-
-    fn log_selected_path(&self, path: &[NodeIndex]) {
-        let p: Vec<_> = path.iter().map(|n| n.index()).collect();
-        println!("selected path: {:?}", p);
-    }
-
-    fn log_augmented_edges(&self, _path: &[NodeIndex]) {
-        println!("augmented edges:");
-        // for w in path.windows(2) {
-        //     println!("  {} -> {}", w[0].index(), w[1].index());
-        // }
-    }
 }
 
 impl DijkstraRouter {
@@ -83,6 +50,8 @@ impl DijkstraRouter {
     }
 
     pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
+        let neighbors = self.exploration_data.index_to_neighbors.clone();
+
         let mut active_pairs = pairs.to_owned();
         let mut graph = self.graph.clone();
 
@@ -108,11 +77,10 @@ impl DijkstraRouter {
                 ordered_removables.extend_from_slice(&best_path);
 
                 // Zero-weight augmentation.
-                for window in best_path.windows(2) {
-                    let u_node_idx = window[0];
-                    let v_node_idx = window[1];
-                    graph.update_edge(u_node_idx, v_node_idx, 0);
-                    graph.update_edge(v_node_idx, u_node_idx, 0);
+                for v in &best_path {
+                    for &u in &neighbors[v.index()] {
+                        graph.update_edge(NodeIndex::new(u), *v, 0);
+                    }
                 }
             } else {
                 break;
@@ -127,62 +95,6 @@ impl DijkstraRouter {
         // Dedup + remove terminals.
         let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
         // let mut seen = IntSet::default();
-        ordered_removables.retain(|&i| seen.insert(i));
-        ordered_removables
-    }
-
-    pub fn greedy_shortest_shared_paths_dbg(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
-        let mut active_pairs = pairs.to_owned();
-        let mut graph = self.graph.clone();
-
-        let mut best_path = Vec::new();
-        let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
-
-        while !active_pairs.is_empty() {
-            self.log_pair_weights(&active_pairs, &graph);
-
-            let mut best_index = usize::MAX;
-            let mut best_weight = usize::MAX;
-
-            for (i, &(s, t)) in active_pairs.iter().enumerate() {
-                if let Some((w, p)) = self.dijkstra_path(&graph, s, t) {
-                    if w < best_weight {
-                        best_index = i;
-                        best_path = p;
-                        best_weight = w;
-                    }
-                }
-            }
-
-            if best_index != usize::MAX {
-                let selected = active_pairs[best_index];
-                self.log_selected_pair(selected, best_weight);
-                self.log_selected_path(&best_path);
-
-                active_pairs.swap_remove(best_index);
-                ordered_removables.extend_from_slice(&best_path);
-
-                self.log_augmented_edges(&best_path);
-
-                for window in best_path.windows(2) {
-                    let u = window[0];
-                    let v = window[1];
-                    graph.update_edge(u, v, 0);
-                    graph.update_edge(v, u, 0);
-                }
-            } else {
-                break;
-            }
-        }
-
-        let mut ordered_removables: Vec<_> = ordered_removables
-            .iter()
-            .map(|node_idx| node_idx.index())
-            .collect();
-
-        // Dedup + remove terminals.
-        // let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
-        let mut seen = IntSet::default();
         ordered_removables.retain(|&i| seen.insert(i));
         ordered_removables
     }
@@ -259,7 +171,7 @@ mod tests {
 
         let mut test_router = DijkstraRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, None);
+        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
@@ -281,8 +193,6 @@ mod tests {
                 test_cost,
                 test_result_wp
             );
-
-            test_router.greedy_shortest_shared_paths_dbg(&idx_pairs_vec);
             assert!(false);
         }
     }
