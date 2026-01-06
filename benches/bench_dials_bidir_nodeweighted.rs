@@ -19,17 +19,20 @@ fn bench_query(bencher: divan::Bencher) {
         .iter()
         .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
         .collect();
-    let cutoff = ed.num_nodes;
+    let cutoff = ed.num_nodes as u32;
     let neighbors = ed.index_to_neighbors.clone();
     let node_weight = ed.index_to_weight.clone();
-    let weights = node_weight.into_iter().map(|(_, w)| w).collect::<Vec<_>>();
+    let weights = node_weight
+        .into_iter()
+        .map(|(_, w)| w as u8)
+        .collect::<Vec<_>>();
 
     bencher.bench_local(|| {
         for &(s, t) in &idx_pairs {
             if let Some((_, meet)) =
                 router.dials_bidir_node_weighted(&neighbors, &weights, s, t, cutoff)
             {
-                divan::black_box(router.rebuild_path(s, t, meet));
+                divan::black_box(router.rebuild_path_bidir(s, t, meet));
             }
         }
     });

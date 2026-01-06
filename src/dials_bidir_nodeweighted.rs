@@ -19,58 +19,151 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::common::{ExplorationData, PDBatchGenerator};
+use fixedbitset::FixedBitSet;
 use nohash_hasher::IntSet;
 use smallvec::SmallVec;
 
 pub struct DialsBiDirNodeWeightedRouter {
     exploration_data: ExplorationData,
 
+    // reference graph
+    pub weights: Vec<u8>, // pub for benching
+
     // PD generator
     batch_generator: PDBatchGenerator,
 
     // BiDir
-    forward_distance: Vec<usize>,
-    reverse_distance: Vec<usize>,
-    forward_predecessors: Vec<usize>,
-    reverse_predecessors: Vec<usize>,
+    forward_data: Vec<(u32, u32)>, // (distance, predecessor)
+    reverse_data: Vec<(u32, u32)>,
     forward_buckets: [SmallVec<[usize; 32]>; 4],
     reverse_buckets: [SmallVec<[usize; 32]>; 4],
+    dials_touched_indices: FixedBitSet,
 }
 
 impl DialsBiDirNodeWeightedRouter {
     pub fn new(path: Option<&str>) -> Self {
-        let exploration_data = ExplorationData::load_from_json(path);
-        let batch_generator = PDBatchGenerator::new(&exploration_data);
-        let num_nodes = exploration_data.num_nodes.clone();
+        let ed = ExplorationData::load_from_json(path);
+
+        let weights = ed
+            .index_to_weight
+            .iter()
+            .map(|(_, w)| *w as u8)
+            .collect::<Vec<_>>();
+
+        let batch_generator = PDBatchGenerator::new(&ed);
+        let num_nodes = ed.num_nodes.clone();
 
         Self {
-            exploration_data,
+            exploration_data: ed,
+            weights,
             batch_generator,
-            forward_distance: vec![usize::MAX; num_nodes],
-            reverse_distance: vec![usize::MAX; num_nodes],
-            forward_predecessors: vec![usize::MAX; num_nodes],
-            reverse_predecessors: vec![usize::MAX; num_nodes],
+            forward_data: vec![(u32::MAX, u32::MAX); num_nodes],
+            reverse_data: vec![(u32::MAX, u32::MAX); num_nodes],
             forward_buckets: Default::default(),
             reverse_buckets: Default::default(),
+            dials_touched_indices: FixedBitSet::with_capacity(num_nodes),
         }
+    }
+
+    pub fn generate_cutoff_heap(
+        &mut self,
+        pairs: &[(usize, usize)],
+    ) -> BinaryHeap<Reverse<(usize, usize)>> {
+        let mut cutoffs_heap = BinaryHeap::new();
+        for (i, &(s, t)) in pairs.iter().enumerate() {
+            let fp_weight = self.exploration_data.query_idx_distance(s, t);
+            cutoffs_heap.push(Reverse((fp_weight, i)));
+        }
+
+        cutoffs_heap
+    }
+
+    pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
+        let start_idx = *self.exploration_data.waypoint_to_index.get(&start_wp)?;
+        let goal_idx = *self.exploration_data.waypoint_to_index.get(&goal_wp)?;
+
+        let neighbors = self.exploration_data.index_to_neighbors.clone();
+        let weights = self.weights.clone();
+
+        let cutoff = u32::MAX;
+
+        if let Some((_, meet)) =
+            self.dials_bidir_node_weighted(&neighbors, &weights, start_idx, goal_idx, cutoff)
+        {
+            let path_indices = self.rebuild_path_bidir(start_idx, goal_idx, meet);
+            Some(self.exploration_data.index_to_waypoint_many(&path_indices))
+        } else {
+            None
+        }
+    }
+
+    /// Uses struct's latest predeccesor data
+    pub fn rebuild_path_bidir(&self, start: usize, goal: usize, meet: usize) -> Vec<usize> {
+        let mut left = Vec::new();
+        let mut cur = meet;
+
+        while cur != start && self.forward_data[cur].1 != u32::MAX {
+            left.push(cur);
+            cur = self.forward_data[cur].1 as usize;
+        }
+        left.push(start);
+        left.reverse();
+
+        let mut right = Vec::new();
+        let mut cur = meet;
+        while cur != goal && self.reverse_data[cur].1 != u32::MAX {
+            cur = self.reverse_data[cur].1 as usize;
+            right.push(cur);
+        }
+
+        left.into_iter().chain(right.into_iter()).collect()
+    }
+
+    /// Uses passed in predecessor data
+    pub fn rebuild_path_bidir_from(
+        &self,
+        start: usize,
+        goal: usize,
+        meet: usize,
+        forward_data: &[(u32, u32)],
+        reverse_data: &[(u32, u32)],
+    ) -> Vec<usize> {
+        let mut left = Vec::new();
+        let mut cur = meet;
+
+        while cur != start && forward_data[cur].1 != u32::MAX {
+            left.push(cur);
+            cur = forward_data[cur].1 as usize;
+        }
+        left.push(start);
+        left.reverse();
+
+        let mut right = Vec::new();
+        let mut cur = meet;
+        while cur != goal && reverse_data[cur].1 != u32::MAX {
+            cur = reverse_data[cur].1 as usize;
+            right.push(cur);
+        }
+
+        left.into_iter().chain(right.into_iter()).collect()
     }
 
     pub fn dials_bidir_node_weighted(
         &mut self,
         neighbors: &[SmallVec<[usize; 4]>],
-        weights: &Vec<usize>,
-        start: usize,
-        goal: usize,
-        cutoff: usize,
-    ) -> Option<(usize, usize)> {
+        weights: &Vec<u8>,
+        start_node: usize,
+        goal_node: usize,
+        cutoff: u32,
+    ) -> Option<(u32, usize)> {
         const MAX_WEIGHT: usize = 3; // assumes node_weight[i] in [0..=3]
 
         let n = neighbors.len();
-        if start >= n || goal >= n {
+        if start_node >= n || goal_node >= n {
             return None;
         }
-        if start == goal {
-            return Some((0, start));
+        if start_node == goal_node {
+            return Some((0, start_node));
         }
 
         // SAFETY: Special-case handling for super-root...
@@ -80,12 +173,13 @@ impl DialsBiDirNodeWeightedRouter {
         // path, and ensuring the super root is not entered as a neighbor on the
         // forward path, which forces the forward path to expand to the super root.
         let super_root_index = self.exploration_data.waypoint_to_index[&99999];
-        let goal_is_super_root = goal == super_root_index;
+        let goal_is_super_root = goal_node == super_root_index;
 
-        self.forward_distance.fill(usize::MAX);
-        self.reverse_distance.fill(usize::MAX);
-        self.forward_predecessors.fill(usize::MAX);
-        self.reverse_predecessors.fill(usize::MAX);
+        for idx in self.dials_touched_indices.ones() {
+            self.forward_data[idx] = (u32::MAX, u32::MAX); // (distance, predecessor)
+            self.reverse_data[idx] = (u32::MAX, u32::MAX);
+        }
+        self.dials_touched_indices.clear();
 
         for bucket in &mut self.forward_buckets {
             bucket.clear();
@@ -94,14 +188,17 @@ impl DialsBiDirNodeWeightedRouter {
             bucket.clear();
         }
 
-        self.forward_distance[start] = 0;
-        self.reverse_distance[goal] = 0;
+        self.forward_data[start_node].0 = 0;
+        self.reverse_data[goal_node].0 = 0;
 
-        self.forward_buckets[0].push(start);
-        self.reverse_buckets[0].push(goal);
+        self.forward_buckets[0].push(start_node);
+        self.reverse_buckets[0].push(goal_node);
 
-        let mut forward_layer: usize = 0;
-        let mut reverse_layer: usize = 0;
+        self.dials_touched_indices.insert(start_node);
+        self.dials_touched_indices.insert(goal_node);
+
+        let mut forward_layer: u32 = 0;
+        let mut reverse_layer: u32 = 0;
 
         let mut forward_bucket_index: usize = 0;
         let mut reverse_backet_index: usize = 0;
@@ -126,7 +223,7 @@ impl DialsBiDirNodeWeightedRouter {
 
                 if let Some(current_node) = next_forward_node {
                     made_progress = true;
-                    let current_distance = self.forward_distance[current_node];
+                    let current_distance = self.forward_data[current_node].0;
 
                     // forward side can only help if reverse side can still contribute
                     let forward_cap = best_distance.saturating_sub(reverse_layer);
@@ -137,19 +234,20 @@ impl DialsBiDirNodeWeightedRouter {
                             continue;
                         }
 
-                        let new_distance = current_distance + weights[neighbor];
+                        let new_distance = current_distance + weights[neighbor] as u32;
 
-                        if new_distance < self.forward_distance[neighbor]
+                        if new_distance < self.forward_data[neighbor].0
                             && new_distance < forward_cap
                         {
-                            self.forward_distance[neighbor] = new_distance;
-                            self.forward_predecessors[neighbor] = current_node;
-                            self.forward_buckets[new_distance & MAX_WEIGHT].push(neighbor);
+                            self.dials_touched_indices.insert(neighbor);
+                            self.forward_data[neighbor] = (new_distance, current_node as u32);
+                            self.forward_buckets[(new_distance as usize) & MAX_WEIGHT]
+                                .push(neighbor);
                         }
                     }
 
-                    if self.reverse_distance[current_node] != usize::MAX {
-                        let candidate = current_distance + self.reverse_distance[current_node];
+                    if self.reverse_data[current_node].0 != u32::MAX {
+                        let candidate = current_distance + self.reverse_data[current_node].0;
                         if candidate < best_distance {
                             best_distance = candidate;
                             best_meet_node = Some(current_node);
@@ -173,25 +271,26 @@ impl DialsBiDirNodeWeightedRouter {
 
                 if let Some(current_node) = next_reverse_node {
                     made_progress = true;
-                    let current_distance = self.reverse_distance[current_node];
+                    let current_distance = self.reverse_data[current_node].0;
 
                     // reverse side can only help if forward side can still contribute
                     let reverse_cap = best_distance.saturating_sub(forward_layer);
 
                     for &neighbor in &neighbors[current_node] {
-                        let new_distance = current_distance + weights[current_node];
+                        let new_distance = current_distance + weights[current_node] as u32;
 
-                        if new_distance < self.reverse_distance[neighbor]
+                        if new_distance < self.reverse_data[neighbor].0
                             && new_distance < reverse_cap
                         {
-                            self.reverse_distance[neighbor] = new_distance;
-                            self.reverse_predecessors[neighbor] = current_node;
-                            self.reverse_buckets[new_distance & MAX_WEIGHT].push(neighbor);
+                            self.dials_touched_indices.insert(neighbor);
+                            self.reverse_data[neighbor] = (new_distance, current_node as u32);
+                            self.reverse_buckets[(new_distance as usize) & MAX_WEIGHT]
+                                .push(neighbor);
                         }
                     }
 
-                    if self.forward_distance[current_node] != usize::MAX {
-                        let candidate = current_distance + self.forward_distance[current_node];
+                    if self.forward_data[current_node].0 != u32::MAX {
+                        let candidate = current_distance + self.forward_data[current_node].0;
                         if candidate < best_distance {
                             best_distance = candidate;
                             best_meet_node = Some(current_node);
@@ -212,79 +311,6 @@ impl DialsBiDirNodeWeightedRouter {
         best_meet_node.map(|m| (best_distance, m))
     }
 
-    pub fn rebuild_path(&self, start: usize, goal: usize, meet: usize) -> Vec<usize> {
-        let mut left = Vec::new();
-        let mut right = Vec::new();
-
-        // forward: meet -> start
-        let mut u = meet;
-        while u != start && self.forward_predecessors[u] != usize::MAX {
-            left.push(u);
-            u = self.forward_predecessors[u] as usize;
-        }
-        left.push(start);
-        left.reverse();
-
-        // backward: meet -> goal
-        let mut u = meet;
-        while u != goal && self.reverse_predecessors[u] != usize::MAX {
-            u = self.reverse_predecessors[u] as usize;
-            right.push(u);
-        }
-
-        left.into_iter().chain(right.into_iter()).collect()
-    }
-
-    pub fn rebuild_path_from(
-        &self,
-        start: usize,
-        goal: usize,
-        meet: usize,
-        pred_f: &[usize],
-        pred_b: &[usize],
-    ) -> Vec<usize> {
-        let mut left = Vec::new();
-        let mut right = Vec::new();
-
-        // forward: meet -> start
-        let mut u = meet;
-        while u != start && pred_f[u] != usize::MAX {
-            left.push(u);
-            u = pred_f[u];
-        }
-        left.push(start);
-        left.reverse();
-
-        // backward: meet -> goal
-        let mut u = meet;
-        while u != goal && pred_b[u] != usize::MAX {
-            u = pred_b[u];
-            right.push(u);
-        }
-
-        left.into_iter().chain(right.into_iter()).collect()
-    }
-
-    pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
-        let start_idx = *self.exploration_data.waypoint_to_index.get(&start_wp)?;
-        let goal_idx = *self.exploration_data.waypoint_to_index.get(&goal_wp)?;
-
-        let neighbors = self.exploration_data.index_to_neighbors.clone();
-        let node_weight = self.exploration_data.index_to_weight.clone();
-        let weights = node_weight.into_iter().map(|(_, w)| w).collect::<Vec<_>>();
-
-        let cutoff = usize::MAX;
-
-        if let Some((_, meet)) =
-            self.dials_bidir_node_weighted(&neighbors, &weights, start_idx, goal_idx, cutoff)
-        {
-            let path_indices = self.rebuild_path(start_idx, goal_idx, meet);
-            Some(self.exploration_data.index_to_waypoint_many(&path_indices))
-        } else {
-            None
-        }
-    }
-
     pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
         if pairs.is_empty() {
             return Vec::new();
@@ -297,19 +323,10 @@ impl DialsBiDirNodeWeightedRouter {
                 n.push(super_root_index);
             }
         }
-        let mut weights = self
-            .exploration_data
-            .index_to_weight
-            .iter()
-            .map(|(_, w)| *w)
-            .collect::<Vec<_>>();
+        let mut weights = self.weights.clone();
 
         // priority queue of FastPaths cutoffs
-        let mut cutoffs_heap = BinaryHeap::new();
-        for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_weight = self.exploration_data.query_idx_distance(s, t);
-            cutoffs_heap.push(Reverse((fp_weight, i)));
-        }
+        let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
 
         let pair_batches = if pairs.len() <= 50 {
             vec![
@@ -332,12 +349,12 @@ impl DialsBiDirNodeWeightedRouter {
                 let mut best_index = usize::MAX;
                 let mut best_pair = None;
 
-                let mut initial_cutoff = usize::MAX;
+                let mut initial_cutoff = u32::MAX;
                 let mut heap_entry_found = false;
 
                 while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
                     if !used_pairs[idx] {
-                        initial_cutoff = w;
+                        initial_cutoff = w as u32;
                         cutoffs_heap.push(Reverse((w, idx)));
                         heap_entry_found = true;
                         break;
@@ -352,8 +369,8 @@ impl DialsBiDirNodeWeightedRouter {
                 let mut best_original_pair_idx = usize::MAX;
 
                 let mut best_meet = usize::MAX;
-                let mut best_pred_f = vec![usize::MAX; self.forward_predecessors.len()];
-                let mut best_pred_b = vec![usize::MAX; self.reverse_predecessors.len()];
+                let mut best_forward_data = vec![(u32::MAX, u32::MAX); self.forward_data.len()];
+                let mut best_reverse_data = vec![(u32::MAX, u32::MAX); self.reverse_data.len()];
 
                 for (i, &(s, t)) in active_pairs.iter().enumerate() {
                     if let Some((w, meet)) =
@@ -364,8 +381,8 @@ impl DialsBiDirNodeWeightedRouter {
                         best_weight = w;
                         best_meet = meet;
 
-                        best_pred_f.copy_from_slice(&self.forward_predecessors);
-                        best_pred_b.copy_from_slice(&self.reverse_predecessors);
+                        best_forward_data.copy_from_slice(&self.forward_data);
+                        best_reverse_data.copy_from_slice(&self.reverse_data);
 
                         if let Some(original_idx) = pairs.iter().position(|&p| p == (s, t)) {
                             best_original_pair_idx = original_idx;
@@ -381,12 +398,12 @@ impl DialsBiDirNodeWeightedRouter {
                     }
 
                     let path = {
-                        self.rebuild_path_from(
+                        self.rebuild_path_bidir_from(
                             pair.0,
                             pair.1,
                             best_meet,
-                            &best_pred_f,
-                            &best_pred_b,
+                            &best_forward_data,
+                            &best_reverse_data,
                         )
                     };
 
@@ -402,7 +419,6 @@ impl DialsBiDirNodeWeightedRouter {
         }
 
         let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
-        // let mut seen = RapidHashSet::default();
         ordered_removables.retain(|&i| seen.insert(i));
         ordered_removables
     }

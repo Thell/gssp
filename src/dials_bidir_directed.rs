@@ -111,7 +111,7 @@ impl DialsBiDirDirectedRouter {
         Some(self.exploration_data.index_to_waypoint_many(&path_indices))
     }
 
-    /// Uses struct's latest pred_f and pred_b values.
+    /// Uses struct's latest predeccesor data
     pub fn rebuild_path_bidir(&self, start: usize, goal: usize, meet: usize) -> Vec<usize> {
         let mut left = Vec::new();
         let mut cur = meet;
@@ -141,7 +141,7 @@ impl DialsBiDirDirectedRouter {
         left.into_iter().chain(right.into_iter()).collect()
     }
 
-    /// Uses passed in pred_f and pred_b values
+    /// Uses passed in predecessor data
     pub fn rebuild_path_bidir_from(
         &self,
         start: usize,

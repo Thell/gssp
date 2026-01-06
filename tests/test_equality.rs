@@ -34,13 +34,13 @@ fn test_equality() {
     let mut rank_results = HashMap::with_capacity(5);
     for str in [
         "dijkstra",
-        "dials",
-        "dials_bidir",
+        "dials_undirected",
+        "dials_bidir_undirected",
         "dials_bidir_directed",
         "dials_bidir_directed_dst",
-        "dials_nw_bidir_pd",
-        "fp",
-        "rk",
+        "dials_bidir_nodeweighted",
+        "fast_paths",
+        "routing_kit",
     ] {
         rank_results.insert(str.to_string(), Vec::new());
     }
@@ -117,7 +117,7 @@ fn test_equality() {
             .and_modify(|v| v.push(dijkstra_cost))
             .or_insert(vec![dijkstra_cost]);
         rank_results
-            .entry("dials".to_string())
+            .entry("dials_bidir_undirected".to_string())
             .and_modify(|v| v.push(dials_cost))
             .or_insert(vec![dials_cost]);
         rank_results
@@ -133,15 +133,15 @@ fn test_equality() {
             .and_modify(|v| v.push(dials_bidir_directed_dst_cost))
             .or_insert(vec![dials_bidir_directed_dst_cost]);
         rank_results
-            .entry("dials_nw_bidir_pd".to_string())
+            .entry("dials_bidir_nodeweighted".to_string())
             .and_modify(|v| v.push(dials_nw_bidir_pd_cost))
             .or_insert(vec![dials_nw_bidir_pd_cost]);
         rank_results
-            .entry("fp".to_string())
+            .entry("fast_paths".to_string())
             .and_modify(|v| v.push(fp_cost))
             .or_insert(vec![fp_cost]);
         rank_results
-            .entry("rk".to_string())
+            .entry("routing_kit".to_string())
             .and_modify(|v| v.push(rk_cost))
             .or_insert(vec![rk_cost]);
     }
