@@ -1,6 +1,10 @@
 // common.rs
 
-use std::{collections::HashMap, fmt};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+    fmt,
+};
 
 use fast_paths::{FastGraph, InputGraph, Params, PathCalculator};
 use indexmap::IndexMap;
@@ -507,6 +511,18 @@ impl ExplorationData {
             }
         }
         final_result
+    }
+
+    pub fn generate_cutoff_heap(
+        &mut self,
+        pairs: &[(usize, usize)],
+    ) -> BinaryHeap<Reverse<(usize, usize)>> {
+        let mut cutoffs_heap = BinaryHeap::new();
+        for (i, &(s, t)) in pairs.iter().enumerate() {
+            let fp_weight = self.query_idx_distance(s, t);
+            cutoffs_heap.push(Reverse((fp_weight, i)));
+        }
+        cutoffs_heap
     }
 }
 

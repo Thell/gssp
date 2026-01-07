@@ -1,5 +1,6 @@
 // dials_bidir_directed.rs
 
+use crate::common::{PDBatchGenerator, canonicalize_pairs};
 /// Implementation of Bi-directional Dial's algorithm.
 ///
 /// Static reference graph details:
@@ -13,9 +14,6 @@
 /// * Contraction Hierarchy cutoff generation
 ///
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
-use crate::common::{PDBatchGenerator, canonicalize_pairs};
 
 use super::common::ExplorationData;
 use fixedbitset::FixedBitSet;
@@ -73,19 +71,6 @@ impl DialsBiDirDirectedRouter {
             reverse_buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
             dials_touched_indices: FixedBitSet::with_capacity(num_nodes),
         }
-    }
-
-    pub fn generate_cutoff_heap(
-        &mut self,
-        pairs: &[(usize, usize)],
-    ) -> BinaryHeap<Reverse<(usize, usize)>> {
-        let mut cutoffs_heap = BinaryHeap::new();
-        for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_weight = self.exploration_data.query_idx_distance(s, t);
-            cutoffs_heap.push(Reverse((fp_weight, i)));
-        }
-
-        cutoffs_heap
     }
 
     pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
@@ -354,7 +339,7 @@ impl DialsBiDirDirectedRouter {
             }
         });
 
-        let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
+        let mut cutoffs_heap = self.exploration_data.generate_cutoff_heap(&pairs);
         let mut used_pairs = FixedBitSet::with_capacity(pairs.len());
 
         // Path rebuilding for the best pair of each round of augmentation.

@@ -2,6 +2,12 @@
 
 // NOTE: This files active version of the Dial's algorithm is based on the undirected node weighted
 // exploration planar graph.
+// Because the only way to handle super root cases is to exploit directedness (using inbound only)
+// the Dial's algorithm must special-case the super root case.
+//
+// This could be avoided by using both an inbound_neighbors and an outbound_neighbors collection
+// which would allow a super root case to be handled in the same fashion as the edge weighted
+// routers.
 
 /// Implementation of the Dial's algorithm.
 ///
@@ -18,9 +24,11 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use crate::common::canonicalize_pairs;
+
 use super::common::{ExplorationData, PDBatchGenerator};
 use fixedbitset::FixedBitSet;
-use nohash_hasher::IntSet;
+use nohash_hasher::{IntMap, IntSet};
 use smallvec::SmallVec;
 
 pub struct DialsBiDirNodeWeightedRouter {
@@ -312,9 +320,14 @@ impl DialsBiDirNodeWeightedRouter {
     }
 
     pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
-        if pairs.is_empty() {
-            return Vec::new();
-        }
+        let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
+
+        let pairs = canonicalize_pairs(pairs);
+        let pair_index_to_pair_key: IntMap<usize, (usize, usize)> = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, &(s, t))| (i, (s, t)))
+            .collect();
 
         let super_root_index = self.exploration_data.waypoint_to_index[&99999];
         let mut neighbors = self.exploration_data.index_to_neighbors.clone();
@@ -325,95 +338,81 @@ impl DialsBiDirNodeWeightedRouter {
         }
         let mut weights = self.weights.clone();
 
-        // priority queue of FastPaths cutoffs
         let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
+        let mut used_pairs = FixedBitSet::with_capacity(pairs.len());
 
-        let pair_batches = if pairs.len() <= 50 {
-            vec![
-                pairs
-                    .iter()
-                    .cloned()
-                    .collect::<SmallVec<[(usize, usize); 4]>>(),
-            ]
-        } else {
-            self.batch_generator.primal_dual_batch_generator(pairs)
-        };
+        // Path rebuilding for the best pair of each round of augmentation.
+        // SAFETY: Can not rely on struct's predecessor arrays as they are scratch space.
+        let mut best_meet = usize::MAX;
+        let mut best_forward_data = vec![(u32::MAX, u32::MAX); self.forward_data.len()];
+        let mut best_reverse_data = vec![(u32::MAX, u32::MAX); self.reverse_data.len()];
 
-        let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
-        let mut used_pairs = vec![false; pairs.len()];
+        let pair_batches =
+            self.batch_generator
+                .generate_pair_index_batches(&pairs, &pair_index_to_pair_key, 50);
 
         for batch in pair_batches {
-            let mut active_pairs = batch.to_vec();
-
             loop {
-                let mut best_index = usize::MAX;
-                let mut best_pair = None;
-
+                // Extract tightest remaining cutoff from heap (skipping used pairs)
+                // This serves as the starting upper bound for the current batch
                 let mut initial_cutoff = u32::MAX;
-                let mut heap_entry_found = false;
-
                 while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
-                    if !used_pairs[idx] {
+                    if !used_pairs.contains(idx) {
                         initial_cutoff = w as u32;
                         cutoffs_heap.push(Reverse((w, idx)));
-                        heap_entry_found = true;
                         break;
                     }
                 }
 
-                if !heap_entry_found && active_pairs.is_empty() {
-                    break;
-                }
-
+                let mut best_index = usize::MAX;
                 let mut best_weight = initial_cutoff;
-                let mut best_original_pair_idx = usize::MAX;
 
-                let mut best_meet = usize::MAX;
-                let mut best_forward_data = vec![(u32::MAX, u32::MAX); self.forward_data.len()];
-                let mut best_reverse_data = vec![(u32::MAX, u32::MAX); self.reverse_data.len()];
+                for &pair_index in &batch {
+                    if used_pairs.contains(pair_index) {
+                        continue;
+                    }
 
-                for (i, &(s, t)) in active_pairs.iter().enumerate() {
+                    let &(s, t) = &pair_index_to_pair_key[&pair_index];
+
                     if let Some((w, meet)) =
                         self.dials_bidir_node_weighted(&neighbors, &weights, s, t, best_weight)
                     {
-                        best_index = i;
-                        best_pair = Some((s, t));
+                        best_index = pair_index;
                         best_weight = w;
                         best_meet = meet;
 
+                        // SAFETY: Struct's predecessor arrays are scratch arrays so capture
+                        // them before we overwrite them with the next pair's predecessors
                         best_forward_data.copy_from_slice(&self.forward_data);
                         best_reverse_data.copy_from_slice(&self.reverse_data);
 
-                        if let Some(original_idx) = pairs.iter().position(|&p| p == (s, t)) {
-                            best_original_pair_idx = original_idx;
+                        if w == 0 {
+                            break;
                         }
                     }
                 }
 
-                if let Some(pair) = best_pair {
-                    active_pairs.swap_remove(best_index);
-
-                    if best_original_pair_idx != usize::MAX {
-                        used_pairs[best_original_pair_idx] = true;
-                    }
-
-                    let path = {
-                        self.rebuild_path_bidir_from(
-                            pair.0,
-                            pair.1,
-                            best_meet,
-                            &best_forward_data,
-                            &best_reverse_data,
-                        )
-                    };
-
-                    ordered_removables.extend(&path);
-
-                    for u in path {
-                        weights[u] = 0;
-                    }
-                } else {
+                if best_index == usize::MAX {
                     break;
+                }
+                used_pairs.insert(best_index);
+
+                let (s, t) = pair_index_to_pair_key[&best_index];
+                let path = {
+                    self.rebuild_path_bidir_from(
+                        s,
+                        t,
+                        best_meet,
+                        &best_forward_data,
+                        &best_reverse_data,
+                    )
+                };
+                ordered_removables.extend(&path);
+
+                // Zero-weight augmentation to encourage shared paths.
+                // Once a node is settled all incoming edges are free.
+                for u in path {
+                    weights[u] = 0;
                 }
             }
         }
