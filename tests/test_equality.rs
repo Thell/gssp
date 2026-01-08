@@ -12,6 +12,9 @@ use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
 use exploration_cch::routing_kit::RoutingKitRouter;
 
+use exploration_cch::dials_bidir_hybrid::NewDialsBiDirUndirectedRouter;
+use exploration_cch::new_common::ExplorationData as NewExplorationData;
+
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 8] = [5, 10, 50, 75, 100, 125, 150, 175];
 
 #[test]
@@ -21,6 +24,7 @@ const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 8] = [5, 10, 50, 75, 100, 125, 150, 175
 /// As such this is more of an analysis tool than a test
 fn test_equality() {
     let ed = ExplorationData::load_from_json(None);
+    let new_ed = NewExplorationData::load_from_json(None);
 
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut dials_router = DialsUndirectedRouter::new(None);
@@ -30,6 +34,8 @@ fn test_equality() {
     let mut dials_nw_bidir_pd_router = DialsBiDirNodeWeightedRouter::new(None);
     let mut fp_router = FastPathsRouter::new(None);
     let mut rk_router = RoutingKitRouter::new(None);
+
+    let mut new_dials_bidir_undirected_router = NewDialsBiDirUndirectedRouter::new(None);
 
     let mut rank_results = HashMap::with_capacity(5);
     for str in [
@@ -41,6 +47,7 @@ fn test_equality() {
         "dials_bidir_nodeweighted",
         "fast_paths",
         "routing_kit",
+        "new_dials_bidir_undirected",
     ] {
         rank_results.insert(str.to_string(), Vec::new());
     }
@@ -67,6 +74,9 @@ fn test_equality() {
         let fp_result = fp_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let rk_result = rk_router.greedy_shortest_shared_paths(&idx_pairs_vec);
 
+        let new_dials_bidir_undirected_result =
+            new_dials_bidir_undirected_router.greedy_shortest_shared_paths(&idx_pairs_vec);
+
         let dijkstra_is_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs_vec);
         let dials_is_connected = ed.all_have_paths(&dials_result, &idx_pairs_vec);
         let dials_bidir_is_connected = ed.all_have_paths(&dials_bidir_result, &idx_pairs_vec);
@@ -79,6 +89,9 @@ fn test_equality() {
         let fp_is_connected = ed.all_have_paths(&fp_result, &idx_pairs_vec);
         let rk_is_connected = ed.all_have_paths(&rk_result, &idx_pairs_vec);
 
+        let new_dials_bidir_undirected_is_connected =
+            new_ed.all_have_paths(&new_dials_bidir_undirected_result, &idx_pairs_vec);
+
         assert!(dijkstra_is_connected);
         assert!(dials_is_connected);
         assert!(dials_bidir_is_connected);
@@ -87,6 +100,8 @@ fn test_equality() {
         assert!(dials_nw_bidir_pd_is_connected);
         assert!(fp_is_connected);
         assert!(rk_is_connected);
+
+        assert!(new_dials_bidir_undirected_is_connected);
 
         let dijkstra_cost = ed
             .index_to_weight_many(&dijkstra_result)
@@ -111,6 +126,11 @@ fn test_equality() {
             .sum::<usize>();
         let fp_cost = ed.index_to_weight_many(&fp_result).iter().sum::<usize>();
         let rk_cost = ed.index_to_weight_many(&rk_result).iter().sum::<usize>();
+
+        let new_dials_bidir_undirected_cost = new_ed
+            .index_to_weight_many(&new_dials_bidir_undirected_result)
+            .iter()
+            .sum::<u32>() as usize;
 
         rank_results
             .entry("dijkstra".to_string())
@@ -144,6 +164,11 @@ fn test_equality() {
             .entry("routing_kit".to_string())
             .and_modify(|v| v.push(rk_cost))
             .or_insert(vec![rk_cost]);
+
+        rank_results
+            .entry("new_dials_bidir_undirected".to_string())
+            .and_modify(|v| v.push(new_dials_bidir_undirected_cost))
+            .or_insert(vec![new_dials_bidir_undirected_cost]);
     }
 
     println!("rank_results:");

@@ -239,8 +239,8 @@ impl DialsBiDirDirectedDSTRouter {
         let mut best_distance = cutoff;
         let mut best_meet_node: Option<usize> = None;
 
-        let mut have_forward = false;
-        let mut have_reverse = false;
+        // let mut have_forward = false;
+        // let mut have_reverse = false;
 
         loop {
             let mut made_progress = false;
@@ -259,7 +259,7 @@ impl DialsBiDirDirectedDSTRouter {
 
                 if let Some(current_node) = next_forward_node {
                     made_progress = true;
-                    have_forward = true;
+                    // have_forward = true;
                     let current_distance = self.forward_data[current_node].0;
 
                     // forward side can only help if reverse side can still contribute
@@ -303,7 +303,7 @@ impl DialsBiDirDirectedDSTRouter {
 
                 if let Some(current_node) = next_reverse_node {
                     made_progress = true;
-                    have_reverse = true;
+                    // have_reverse = true;
                     let current_distance = self.reverse_data[current_node].0;
 
                     // reverse side can only help if forward side can still contribute
@@ -452,7 +452,7 @@ impl DialsBiDirDirectedDSTRouter {
                 path.iter().for_each(|&v| {
                     neighbors[v].iter().for_each(|&u| {
                         weights[arc_key_to_weight_index[&(u, v)]] = 0;
-                        self.dstree.insert_edge(u, v);
+                        self.dstree.insert_edge(u, v); // TODO: I think this is wrong... check it again!
                     })
                 });
             }

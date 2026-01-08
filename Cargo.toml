@@ -40,6 +40,10 @@ name = "bench_dials_bidir_undirected"
 harness = false
 
 [[bench]]
+name = "bench_dials_bidir_hybrid"
+harness = false
+
+[[bench]]
 name = "bench_dials_bidir_nodeweighted"
 harness = false
 
@@ -51,9 +55,9 @@ harness = false
 name = "bench_dials_bidir_directed_dst"
 harness = false
 
-[[bench]]
-name = "bench_dijkstra"
-harness = false
+# [[bench]]
+# name = "bench_dijkstra"
+# harness = false
 
 [[bench]]
 name = "bench_fastpaths"
