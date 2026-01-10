@@ -6,8 +6,6 @@ use exploration_cch::common::ExplorationData;
 use exploration_cch::dials_bidir_directed::DialsBiDirDirectedRouter;
 use exploration_cch::dials_bidir_directed_dst::DialsBiDirDirectedDSTRouter;
 use exploration_cch::dials_bidir_nodeweighted::DialsBiDirNodeWeightedRouter;
-use exploration_cch::dials_bidir_undirected::DialsBiDirUndirectedRouter;
-use exploration_cch::dials_undirected::DialsUndirectedRouter;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
 use exploration_cch::routing_kit::RoutingKitRouter;
@@ -31,8 +29,6 @@ fn test_approximation_costs_seeded() {
     let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
     let mut dials_bidir_hybrid_router = DialsBiDirHybridRouter::new(None);
     let mut dials_bidir_nodeweighted_router = DialsBiDirNodeWeightedRouter::new(None);
-    let mut dials_bidir_undirected_router = DialsBiDirUndirectedRouter::new(None);
-    let mut dials_undirected_router = DialsUndirectedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
     let mut routingkit_router = RoutingKitRouter::new(None);
@@ -43,8 +39,6 @@ fn test_approximation_costs_seeded() {
         "dials_bidir_directed_dst",
         "dials_bidir_hybrid",
         "dials_bidir_nodeweighted",
-        "dials_bidir_undirected",
-        "dials_undirected",
         "dijkstra",
         "fastpaths",
         "routingkit",
@@ -71,10 +65,6 @@ fn test_approximation_costs_seeded() {
             dials_bidir_hybrid_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dials_bidir_nodeweighted_result =
             dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_bidir_undirected_result =
-            dials_bidir_undirected_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_undirected_result =
-            dials_undirected_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let routingkit_result = routingkit_router.greedy_shortest_shared_paths(&idx_pairs_vec);
@@ -87,10 +77,6 @@ fn test_approximation_costs_seeded() {
             new_ed.all_have_paths(&dials_bidir_hybrid_result, &idx_pairs_vec);
         let dials_bidir_nodeweighted_is_connected =
             ed.all_have_paths(&dials_bidir_nodeweighted_result, &idx_pairs_vec);
-        let dials_bidir_undirected_is_connected =
-            ed.all_have_paths(&dials_bidir_undirected_result, &idx_pairs_vec);
-        let dials_undirected_is_connected =
-            ed.all_have_paths(&dials_undirected_result, &idx_pairs_vec);
         let dijkstra_is_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs_vec);
         let fastpaths_is_connected = ed.all_have_paths(&fastpaths_result, &idx_pairs_vec);
         let routingkit_is_connected = ed.all_have_paths(&routingkit_result, &idx_pairs_vec);
@@ -100,8 +86,6 @@ fn test_approximation_costs_seeded() {
             && dials_bidir_directed_dst_is_connected
             && dials_bidir_hybrid_is_connected
             && dials_bidir_nodeweighted_is_connected
-            && dials_bidir_undirected_is_connected
-            && dials_undirected_is_connected
             && dijkstra_is_connected
             && fastpaths_is_connected
             && routingkit_is_connected
@@ -123,12 +107,6 @@ fn test_approximation_costs_seeded() {
         if !dials_bidir_nodeweighted_is_connected {
             println!("*** dials_nw_bidir_pd not connected");
         }
-        if !dials_undirected_is_connected {
-            println!("*** dials not connected");
-        }
-        if !dials_bidir_undirected_is_connected {
-            println!("*** dials_bidir not connected");
-        }
         if !dijkstra_is_connected {
             println!("*** dijkstra not connected");
         }
@@ -141,14 +119,6 @@ fn test_approximation_costs_seeded() {
 
         let dijkstra_cost = ed
             .index_to_weight_many(&dijkstra_result)
-            .iter()
-            .sum::<usize>();
-        let dials_cost = ed
-            .index_to_weight_many(&dials_undirected_result)
-            .iter()
-            .sum::<usize>();
-        let dials_bidir_cost = ed
-            .index_to_weight_many(&dials_bidir_undirected_result)
             .iter()
             .sum::<usize>();
         let dials_bidir_directed_cost = ed
@@ -181,14 +151,6 @@ fn test_approximation_costs_seeded() {
             .entry("dijkstra".to_string())
             .and_modify(|v| v.push(dijkstra_cost))
             .or_insert(vec![dijkstra_cost]);
-        rank_results
-            .entry("dials_bidir_undirected".to_string())
-            .and_modify(|v| v.push(dials_cost))
-            .or_insert(vec![dials_cost]);
-        rank_results
-            .entry("dials_bidir".to_string())
-            .and_modify(|v| v.push(dials_bidir_cost))
-            .or_insert(vec![dials_bidir_cost]);
         rank_results
             .entry("dials_bidir_directed".to_string())
             .and_modify(|v| v.push(dials_bidir_directed_cost))
@@ -238,8 +200,6 @@ fn test_approximations_costs_random() {
     let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
     let mut dials_bidir_hybrid_router = DialsBiDirHybridRouter::new(None);
     let mut dials_bidir_nodeweighted_router = DialsBiDirNodeWeightedRouter::new(None);
-    let mut dials_bidir_undirected_router = DialsBiDirUndirectedRouter::new(None);
-    let mut dials_undirected_router = DialsUndirectedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
     let mut routingkit_router = RoutingKitRouter::new(None);
@@ -278,10 +238,6 @@ fn test_approximations_costs_random() {
             dials_bidir_hybrid_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dials_bidir_nodeweighted_result =
             dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_bidir_undirected_result =
-            dials_bidir_undirected_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_undirected_result =
-            dials_undirected_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let routingkit_result = routingkit_router.greedy_shortest_shared_paths(&idx_pairs_vec);
@@ -294,10 +250,6 @@ fn test_approximations_costs_random() {
             new_ed.all_have_paths(&dials_bidir_hybrid_result, &idx_pairs_vec);
         let dials_bidir_nodeweighted_is_connected =
             ed.all_have_paths(&dials_bidir_nodeweighted_result, &idx_pairs_vec);
-        let dials_bidir_undirected_is_connected =
-            ed.all_have_paths(&dials_bidir_undirected_result, &idx_pairs_vec);
-        let dials_undirected_is_connected =
-            ed.all_have_paths(&dials_undirected_result, &idx_pairs_vec);
         let dijkstra_is_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs_vec);
         let fastpaths_is_connected = ed.all_have_paths(&fastpaths_result, &idx_pairs_vec);
         let routingkit_is_connected = ed.all_have_paths(&routingkit_result, &idx_pairs_vec);
@@ -307,8 +259,6 @@ fn test_approximations_costs_random() {
             && dials_bidir_directed_dst_is_connected
             && dials_bidir_hybrid_is_connected
             && dials_bidir_nodeweighted_is_connected
-            && dials_bidir_undirected_is_connected
-            && dials_undirected_is_connected
             && dijkstra_is_connected
             && fastpaths_is_connected
             && routingkit_is_connected
@@ -330,12 +280,6 @@ fn test_approximations_costs_random() {
         if !dials_bidir_nodeweighted_is_connected {
             println!("*** dials_nw_bidir_pd not connected");
         }
-        if !dials_undirected_is_connected {
-            println!("*** dials not connected");
-        }
-        if !dials_bidir_undirected_is_connected {
-            println!("*** dials_bidir not connected");
-        }
         if !dijkstra_is_connected {
             println!("*** dijkstra not connected");
         }
@@ -348,14 +292,6 @@ fn test_approximations_costs_random() {
 
         let dijkstra_cost = ed
             .index_to_weight_many(&dijkstra_result)
-            .iter()
-            .sum::<usize>();
-        let dials_cost = ed
-            .index_to_weight_many(&dials_undirected_result)
-            .iter()
-            .sum::<usize>();
-        let dials_bidir_cost = ed
-            .index_to_weight_many(&dials_bidir_undirected_result)
             .iter()
             .sum::<usize>();
         let dials_bidir_directed_cost = ed
@@ -388,14 +324,6 @@ fn test_approximations_costs_random() {
             .entry("dijkstra".to_string())
             .and_modify(|v| v.push(dijkstra_cost))
             .or_insert(vec![dijkstra_cost]);
-        rank_results
-            .entry("dials_bidir_undirected".to_string())
-            .and_modify(|v| v.push(dials_cost))
-            .or_insert(vec![dials_cost]);
-        rank_results
-            .entry("dials_bidir".to_string())
-            .and_modify(|v| v.push(dials_bidir_cost))
-            .or_insert(vec![dials_bidir_cost]);
         rank_results
             .entry("dials_bidir_directed".to_string())
             .and_modify(|v| v.push(dials_bidir_directed_cost))

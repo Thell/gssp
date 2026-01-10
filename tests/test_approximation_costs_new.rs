@@ -11,8 +11,6 @@ use exploration_cch::common::ExplorationData;
 use exploration_cch::dials_bidir_directed::DialsBiDirDirectedRouter;
 use exploration_cch::dials_bidir_directed_dst::DialsBiDirDirectedDSTRouter;
 use exploration_cch::dials_bidir_nodeweighted::DialsBiDirNodeWeightedRouter;
-use exploration_cch::dials_bidir_undirected::DialsBiDirUndirectedRouter;
-use exploration_cch::dials_undirected::DialsUndirectedRouter;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
 use exploration_cch::routing_kit::RoutingKitRouter;
@@ -31,8 +29,6 @@ where
     let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
     let mut dials_bidir_hybrid_router = DialsBiDirHybridRouter::new(None);
     let mut dials_bidir_nodeweighted_router = DialsBiDirNodeWeightedRouter::new(None);
-    let mut dials_bidir_undirected_router = DialsBiDirUndirectedRouter::new(None);
-    let mut dials_undirected_router = DialsUndirectedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
     let mut routingkit_router = RoutingKitRouter::new(None);
@@ -43,8 +39,6 @@ where
         "dials_bidir_directed_dst",
         "dials_bidir_hybrid",
         "dials_bidir_nodeweighted",
-        "dials_bidir_undirected",
-        "dials_undirected",
         "dijkstra",
         "fastpaths",
         "routingkit",
@@ -67,8 +61,6 @@ where
         let r2 = dials_bidir_directed_dst_router.greedy_shortest_shared_paths(&idx_pairs);
         let r3 = dials_bidir_hybrid_router.greedy_shortest_shared_paths(&idx_pairs);
         let r4 = dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r5 = dials_bidir_undirected_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r6 = dials_undirected_router.greedy_shortest_shared_paths(&idx_pairs);
         let r7 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
         let r8 = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
         let r9 = routingkit_router.greedy_shortest_shared_paths(&idx_pairs);
@@ -77,8 +69,6 @@ where
         let c2 = ed.all_have_paths(&r2, &idx_pairs);
         let c3 = new_ed.all_have_paths(&r3, &idx_pairs);
         let c4 = ed.all_have_paths(&r4, &idx_pairs);
-        let c5 = ed.all_have_paths(&r5, &idx_pairs);
-        let c6 = ed.all_have_paths(&r6, &idx_pairs);
         let c7 = ed.all_have_paths(&r7, &idx_pairs);
         let c8 = ed.all_have_paths(&r8, &idx_pairs);
         let c9 = ed.all_have_paths(&r9, &idx_pairs);
@@ -98,8 +88,6 @@ where
         check!(c2, "dials_bidir_directed_dst");
         check!(c3, "dials_bidir_hybrid");
         check!(c4, "dials_bidir_nodeweighted");
-        check!(c5, "dials_bidir_undirected");
-        check!(c6, "dials_undirected");
         check!(c7, "dijkstra");
         check!(c8, "fastpaths");
         check!(c9, "routingkit");
@@ -131,14 +119,6 @@ where
             .get_mut("dials_bidir_nodeweighted")
             .unwrap()
             .push(cost!(ed, r4));
-        rank_results
-            .get_mut("dials_bidir_undirected")
-            .unwrap()
-            .push(cost!(ed, r5));
-        rank_results
-            .get_mut("dials_undirected")
-            .unwrap()
-            .push(cost!(ed, r6));
         rank_results
             .get_mut("dijkstra")
             .unwrap()
