@@ -731,14 +731,14 @@ pub struct PDBatchGenerator {
     settled_nodes: IntSet<usize>, // nodes
     paid_weight: Vec<u32>,        // weights
     connected_pairs: RapidHashSet<(usize, usize)>,
-    terminal_to_root: IntMap<usize, usize>,
+    terminal_to_root: Vec<(usize, usize)>,
 }
 
 impl PDBatchGenerator {
     pub fn new(exploration_data: &ExplorationData) -> Self {
         let exploration_data = exploration_data.clone();
         let connected_pairs = RapidHashSet::default();
-        let terminal_to_root = IntMap::default();
+        let terminal_to_root = Vec::new();
         let pd_x = IntSet::default();
         let pd_y = vec![0; exploration_data.ref_graph.node_count()];
 
@@ -860,7 +860,7 @@ impl PDBatchGenerator {
                 s != super_root_index,
                 "super root must not be a source node!"
             );
-            self.terminal_to_root.insert(s, t);
+            self.terminal_to_root.push((s, t));
         }
 
         // Initialize settlement with all terminals from pairs _excluding_ super root.
