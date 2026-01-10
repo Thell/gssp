@@ -4,7 +4,7 @@ use rust_loguru::handler::console::ConsoleHandler;
 use rust_loguru::{LogLevel, Logger, info, init};
 use std::sync::Arc;
 
-use exploration_cch::dials_bidir_directed_dst::DialsBiDirDirectedDSTRouter;
+use exploration_cch::dials_bidir_hybrid::DialsBiDirHybridRouter;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about)]
@@ -45,12 +45,12 @@ fn main() {
     init(logger);
 
     info!("Loading exploration graph…");
-    let mut router = DialsBiDirDirectedDSTRouter::new(None);
+    let mut router = DialsBiDirHybridRouter::new(None);
 
     info!("Generating {} pairs (min_path_len <= 5)…", pair_count);
     let pairs = router
         .exploration_data
-        .generate_pairs(pair_count, true, Some(5));
+        .generate_idx_pairs_seeded(pair_count, true, Some(5));
 
     let idx_pairs: Vec<(usize, usize)> = pairs
         .iter()

@@ -153,45 +153,47 @@ impl ExplorationData {
         let nodes_map: IndexMap<String, ExplorationNodeDataInternal> =
             serde_json::from_str(&raw).expect("invalid JSON");
 
-        let mut nodes: Vec<ExplorationNodeData> = nodes_map
+        let mut nodes: IntMap<usize, ExplorationNodeData> = nodes_map
             .into_iter()
             .map(|(key_str, data)| {
                 let waypoint_key = key_str.parse::<usize>().unwrap();
-                ExplorationNodeData {
+                let node_data = ExplorationNodeData {
                     waypoint_key,
                     need_exploration_point: data.need_exploration_point,
                     is_base_town: data.is_base_town,
-                    link_list: data.link_list,
+                    link_list: data.link_list.clone(),
                     extra: data.extra,
                     position: data.position,
-                }
+                };
+                (waypoint_key, node_data)
             })
             .collect();
 
         // Recursively remove any invalid link_list entries and any nodes without a link_list
-        let mut valid_node_ids = IntSet::from_iter(nodes.iter().map(|n| n.waypoint_key));
+        let mut valid_node_ids = IntSet::from_iter(nodes.keys().copied());
         loop {
-            for n in nodes.iter_mut() {
+            for n in nodes.values_mut() {
                 n.link_list.retain(|l| valid_node_ids.contains(l));
             }
 
             let mut removables = Vec::new();
             let tmp_nodes = nodes.clone();
-            for n in tmp_nodes.iter() {
-                if n.link_list.is_empty() || !valid_node_ids.contains(&n.waypoint_key) {
-                    removables.push(n);
+            for (wp_key, n) in tmp_nodes {
+                if n.link_list.is_empty() || !valid_node_ids.contains(&wp_key) {
+                    removables.push(wp_key);
                 }
             }
-            removables.iter().for_each(|n| {
-                nodes.remove(n.waypoint_key);
-                valid_node_ids.remove(&n.waypoint_key);
+            removables.iter().for_each(|wp_key| {
+                nodes.remove(wp_key);
+                valid_node_ids.remove(wp_key);
             });
             if removables.is_empty() {
                 break;
             } else {
-                valid_node_ids = IntSet::from_iter(nodes.iter().map(|n| n.waypoint_key));
+                valid_node_ids = IntSet::from_iter(nodes.keys().copied());
             }
         }
+        let mut nodes: Vec<ExplorationNodeData> = nodes.into_values().collect();
 
         // TESTING: Add super_terminal node
         nodes.push(ExplorationNodeData {
@@ -206,6 +208,7 @@ impl ExplorationData {
                 z: 0.,
             },
         });
+        nodes.sort_by_key(|n| n.waypoint_key);
 
         let num_nodes = nodes.len();
         let mut max_weight = 0;
@@ -408,11 +411,11 @@ impl ExplorationData {
         .map(|(cost, nodes)| (cost, nodes.into_iter().map(|n| n.index()).collect()))
     }
 
-    pub fn generate_pairs(
+    pub fn generate_wp_pairs_seeded(
         &self,
         count: usize,
         allow_super_root: bool,
-        min_cost: Option<usize>,
+        min_cost: Option<u32>,
     ) -> Vec<(usize, usize)> {
         use rand::SeedableRng;
         use rand::rngs::StdRng;
@@ -434,7 +437,48 @@ impl ExplorationData {
                 let wp_path = self.index_to_waypoint_many(&idx_path);
                 let cost = self.waypoint_to_weight_many(&wp_path).iter().sum::<usize>();
 
-                if min_cost.is_none_or(|m| cost >= m) {
+                if min_cost.is_none_or(|m| cost >= m as usize) {
+                    let s_wp = self.index_to_waypoint[&s_idx];
+                    let t_wp = self.index_to_waypoint[&t_idx];
+                    out.push((s_wp, t_wp));
+                }
+            }
+        }
+
+        out
+    }
+
+    pub fn generate_wp_pairs_random(
+        &self,
+        count: usize,
+        allow_super_root: bool,
+        min_cost: Option<u32>,
+    ) -> Vec<(usize, usize)> {
+        use rand::rngs::ThreadRng;
+        let mut rng = ThreadRng::default();
+        let mut out = Vec::with_capacity(count);
+        let super_root_index = self.waypoint_to_index[&99999];
+
+        let mut seen = RapidHashSet::default();
+        while out.len() < count {
+            let s_idx = rng.random_range(0..self.num_nodes);
+            let t_idx = rng.random_range(0..self.num_nodes);
+            if s_idx == t_idx || s_idx == super_root_index {
+                continue;
+            }
+            if !allow_super_root && t_idx == super_root_index {
+                continue;
+            }
+            if seen.contains(&(s_idx, t_idx)) {
+                continue;
+            }
+            seen.insert((s_idx, t_idx));
+
+            if let Some((_, idx_path)) = self.dijkstra_path(s_idx, t_idx) {
+                let wp_path = self.index_to_waypoint_many(&idx_path);
+                let cost = self.waypoint_to_weight_many(&wp_path).iter().sum::<usize>();
+
+                if min_cost.is_none_or(|m| cost >= m as usize) {
                     let s_wp = self.index_to_waypoint[&s_idx];
                     let t_wp = self.index_to_waypoint[&t_idx];
                     out.push((s_wp, t_wp));
@@ -663,6 +707,7 @@ impl PDBatchGenerator {
                 for &(s, t) in self.connected_pairs.difference(&previously_connected_pairs) {
                     batch.push((s, t));
                 }
+                batch.sort();
                 batches.push(batch);
                 previously_connected_pairs = self.connected_pairs.clone();
             }
@@ -674,6 +719,7 @@ impl PDBatchGenerator {
             for &(s, t) in self.connected_pairs.difference(&previously_connected_pairs) {
                 batch.push((s, t));
             }
+            batch.sort();
             batches.push(batch);
         }
 

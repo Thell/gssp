@@ -4,7 +4,7 @@ use nohash_hasher::{BuildNoHashHasher, IntMap, IntSet};
 use rapidhash::{HashMapExt, RapidHashMap};
 use routingkit_cch::{CCH, CCHMetric, CCHMetricPartialUpdater, CCHQuery, compute_order_degree};
 
-use crate::common::ExplorationData;
+use crate::common::{ExplorationData, canonicalize_pairs};
 
 pub struct RoutingKitRouter {
     pub exploration_data: ExplorationData,
@@ -95,6 +95,10 @@ impl RoutingKitRouter {
         if pairs.is_empty() {
             return Vec::new();
         }
+
+        // NOTE: Sorting pairs first by target then by source gives better approximations.
+        let mut pairs = canonicalize_pairs(pairs);
+        pairs.sort_by_key(|&(s, t)| (t, s));
 
         let neighbors = self.exploration_data.index_to_neighbors.clone();
 
@@ -224,7 +228,9 @@ mod tests {
 
         let mut test_router = RoutingKitRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
+        let wp_pairs_vec = test_router
+            .exploration_data
+            .generate_wp_pairs_seeded(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))

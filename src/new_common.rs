@@ -9,8 +9,9 @@ use std::{
 use fast_paths::{FastGraph, InputGraph, Params, PathCalculator};
 use indexmap::IndexMap;
 use nohash_hasher::{BuildNoHashHasher, IntMap, IntSet};
-use petgraph::{Direction, algo::astar, graph::NodeIndex, prelude::StableDiGraph};
-use rand::Rng;
+use petgraph::algo::{astar, tarjan_scc};
+use petgraph::{Direction, graph::NodeIndex, prelude::StableDiGraph};
+use rand::{Rng, seq::SliceRandom};
 use rapidhash::{RapidHashMap, RapidHashSet};
 use smallvec::SmallVec;
 
@@ -45,7 +46,7 @@ pub struct ExplorationNodeData {
 }
 
 pub struct ExplorationData {
-    pub nodes: Vec<ExplorationNodeData>,
+    all_pairs: Vec<(usize, usize)>,
     pub num_nodes: usize,
     pub max_weight: u32,
     pub ref_graph: StableDiGraph<usize, usize>,
@@ -66,7 +67,7 @@ pub struct ExplorationData {
 impl fmt::Debug for ExplorationData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExplorationData")
-            .field("nodes", &self.nodes)
+            .field("all_pairs", &self.all_pairs)
             .field("num_nodes", &self.num_nodes)
             .field("max_weight", &self.max_weight)
             .field("ref_graph", &self.ref_graph)
@@ -97,7 +98,7 @@ impl Clone for ExplorationData {
     fn clone(&self) -> Self {
         let cloned_fast_graph = self.fast_graph.clone();
         Self {
-            nodes: self.nodes.clone(),
+            all_pairs: self.all_pairs.clone(),
             num_nodes: self.num_nodes,
             max_weight: self.max_weight,
             ref_graph: self.ref_graph.clone(),
@@ -120,6 +121,11 @@ impl Clone for ExplorationData {
 impl ExplorationData {
     pub fn load_from_json(path: Option<&str>) -> Self {
         // ---- Prepare Exploration Data ----
+        // Static reference graph details (pre SUPER_ROOT injection):
+        // * Node weighted planar graph node weights in range 0..=3
+        // * 947 nodes and 2149 edges
+        // * 472 leaf nodes; 386 degree 2 to 4 nodes; 89 >= 5 degree nodes
+        // * Bi-directional anti-parallel edges with head node weight as edge weight
 
         let rel = path.unwrap_or("data/clean_exploration.json");
         let abs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -129,11 +135,11 @@ impl ExplorationData {
         let nodes_map: IndexMap<String, ExplorationNodeDataInternal> =
             serde_json::from_str(&raw).expect("invalid JSON");
 
-        let mut nodes: Vec<ExplorationNodeData> = nodes_map
+        let mut nodes: IntMap<usize, ExplorationNodeData> = nodes_map
             .into_iter()
             .map(|(key_str, data)| {
                 let waypoint_key = key_str.parse::<usize>().unwrap();
-                ExplorationNodeData {
+                let node_data = ExplorationNodeData {
                     waypoint_key,
                     need_exploration_point: data.need_exploration_point,
                     is_base_town: data.is_base_town,
@@ -141,36 +147,70 @@ impl ExplorationData {
                     out_neighbors: data.link_list,
                     extra: data.extra,
                     position: data.position,
-                }
+                };
+                (waypoint_key, node_data)
             })
             .collect();
 
-        // Recursively remove any invalid link_list entries and any nodes without a link_list
-        let mut valid_node_ids = IntSet::from_iter(nodes.iter().map(|n| n.waypoint_key));
+        // SAFETY: Recursively remove any invalid link_list entries and any nodes without a link_list
+        //         from both the in and out neighbors.
+        let mut valid_node_ids = IntSet::from_iter(nodes.keys().copied());
         loop {
-            for n in nodes.iter_mut() {
+            for n in nodes.values_mut() {
                 n.in_neighbors.retain(|l| valid_node_ids.contains(l));
+                n.out_neighbors.retain(|l| valid_node_ids.contains(l));
             }
 
             let mut removables = Vec::new();
             let tmp_nodes = nodes.clone();
-            for n in tmp_nodes.iter() {
-                if n.in_neighbors.is_empty() || !valid_node_ids.contains(&n.waypoint_key) {
-                    removables.push(n);
+            for (wp_key, n) in tmp_nodes {
+                if n.in_neighbors.is_empty() || !valid_node_ids.contains(&wp_key) {
+                    removables.push(wp_key);
                 }
             }
-            removables.iter().for_each(|n| {
-                nodes.remove(n.waypoint_key);
-                valid_node_ids.remove(&n.waypoint_key);
+            removables.iter().for_each(|wp_key| {
+                nodes.remove(wp_key);
+                valid_node_ids.remove(wp_key);
             });
             if removables.is_empty() {
                 break;
             } else {
-                valid_node_ids = IntSet::from_iter(nodes.iter().map(|n| n.waypoint_key));
+                valid_node_ids = IntSet::from_iter(nodes.keys().copied());
+            }
+        }
+        let mut nodes: Vec<ExplorationNodeData> = nodes.into_values().collect();
+
+        // SAFETY: Ensure all remaining links are bi-directional and out == in
+        let nodes_by_key: HashMap<_, _> = nodes.iter().map(|n| (n.waypoint_key, n)).collect();
+        for n in &nodes {
+            for &neighbor in &n.in_neighbors {
+                debug_assert!(
+                    nodes_by_key[&neighbor]
+                        .out_neighbors
+                        .contains(&n.waypoint_key),
+                    "Asymmetric link: {} -> {}",
+                    neighbor,
+                    n.waypoint_key
+                );
+            }
+            for &neighbor in &n.out_neighbors {
+                debug_assert!(
+                    nodes_by_key[&neighbor]
+                        .in_neighbors
+                        .contains(&n.waypoint_key),
+                    "Asymmetric link: {} -> {}",
+                    neighbor,
+                    n.waypoint_key
+                );
             }
         }
 
         // Inject SUPER_ROOT node with in_neighbors entries for all base towns.
+        debug_assert!(
+            !nodes.iter().any(|n| n.waypoint_key == 99999),
+            "Duplicate waypoint key found (reserved for SUPER_ROOT): 99999"
+        );
+
         let base_towns: Vec<_> = nodes.iter().filter(|n| n.is_base_town).collect();
         nodes.push(ExplorationNodeData {
             waypoint_key: 99999,
@@ -185,11 +225,15 @@ impl ExplorationData {
                 z: 0.,
             },
         });
+        nodes.sort_by_key(|n| n.waypoint_key);
         for node in nodes.iter_mut() {
             if node.is_base_town {
                 node.out_neighbors.push(99999);
             }
         }
+
+        // SAFETY: nodes should not me mutated after this point!
+        let nodes = nodes;
 
         // ---- Build Reference Graph ----
         let num_nodes = nodes.len();
@@ -203,26 +247,29 @@ impl ExplorationData {
         let mut waypoint_to_weight =
             IntMap::with_capacity_and_hasher(num_nodes, BuildNoHashHasher::default());
 
-        for node_data in nodes.iter() {
+        for (n_idx, node_data) in nodes.iter().enumerate() {
             let waypoint_key = node_data.waypoint_key;
-            let idx = ref_graph
-                .add_node(node_data.need_exploration_point as usize)
-                .index();
+            let weight = node_data.need_exploration_point;
+
+            // SAFETY: There must be a 1:1 mapping between node index and ref_graph node index!
+            let idx = ref_graph.add_node(weight as usize).index();
+            assert_eq!(idx, n_idx, "node index mismatch");
+
             index_to_waypoint.insert(idx, waypoint_key);
-            index_to_weight.insert(idx, node_data.need_exploration_point);
+            index_to_weight.insert(idx, weight);
             waypoint_to_index.insert(waypoint_key, idx);
-            waypoint_to_weight.insert(waypoint_key, node_data.need_exploration_point);
-            max_weight = max_weight.max(node_data.need_exploration_point);
+            waypoint_to_weight.insert(waypoint_key, weight);
+            max_weight = max_weight.max(weight);
         }
 
+        // SAFETY: Dial's algorithm is built with the assumption of max weight of 3
+        debug_assert!(max_weight <= 3);
+
         // Insert edges (tail -> head => head weight)
-        // NOTE: All exploration links are bidirectional except and populated into both
-        // in_neighbors and out_neighbors, except for the SUPER_ROOT node with in_neighbors only
-        for node_data in nodes.iter() {
-            let head_wp = node_data.waypoint_key;
-            let head_idx = waypoint_to_index[&head_wp];
-            let head_weight = waypoint_to_weight[&head_wp];
-            for &tail_wp in &node_data.in_neighbors {
+        // NOTE: All exploration links are bidirectional and populated into both in_neighbors and
+        // out_neighbors, except for the SUPER_ROOT node with in_neighbors only
+        for (head_idx, &head_weight) in index_to_weight.iter().enumerate() {
+            for &tail_wp in &nodes[head_idx].in_neighbors {
                 let tail_idx = waypoint_to_index[&tail_wp];
                 ref_graph.add_edge(
                     NodeIndex::new(tail_idx),
@@ -232,7 +279,26 @@ impl ExplorationData {
             }
         }
 
-        // Populate neighbor mappings
+        // SAFETY: The reference graph is built with the assumption that all nodes are reachable
+        //         from both the in and out neighbors except the super root.
+        let mut cc = tarjan_scc(&ref_graph);
+        cc.sort_by_key(|c| c.len());
+        debug_assert!(cc.len() == 2);
+        debug_assert!(
+            cc[1].len() == num_nodes - 1,
+            "{} != {}",
+            cc[0].len(),
+            num_nodes - 1
+        );
+        debug_assert!(cc[0].len() == 1);
+        debug_assert!(cc[0][0].index() == waypoint_to_index[&99999]); // super root
+
+        // SAFETY: reference_graph should not be modified after this point!
+        let ref_graph = ref_graph;
+        debug_assert!(ref_graph.node_count() == num_nodes);
+        debug_assert!(ref_graph.edge_count() * (max_weight as usize) < u32::MAX as usize);
+
+        // ---- Build Neighbor Mappings ----
         let mut index_to_in_neighbors: Vec<SmallVec<[usize; 4]>> = Vec::with_capacity(num_nodes);
         let mut index_to_out_neighbors: Vec<SmallVec<[usize; 4]>> = Vec::with_capacity(num_nodes);
         let mut index_to_in_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>> =
@@ -240,6 +306,10 @@ impl ExplorationData {
         let mut index_to_out_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>> =
             Vec::with_capacity(num_nodes);
 
+        // SAFETY: There must be a 1:1 mapping between node index and ref_graph node index
+        //         to ensure vec pos matches node index.
+        //         petgraph's node_indices() is an enumeration of all node indices
+        //         (self.raw_nodes().iter().enumerate())
         for node_idx in ref_graph.node_indices() {
             let mut in_neighbors: SmallVec<[usize; 4]> = ref_graph
                 .neighbors_directed(node_idx, Direction::Incoming)
@@ -251,8 +321,6 @@ impl ExplorationData {
                 .collect();
 
             // Sorted in ascending order by node weight
-            // in_neighbors.sort_unstable();
-            // out_neighbors.sort_unstable();
             in_neighbors.sort_by_key(|&i| index_to_weight[i]);
             out_neighbors.sort_by_key(|&i| index_to_weight[i]);
 
@@ -280,18 +348,19 @@ impl ExplorationData {
         // encourage path sharing.
         // - From v's perspective set the inbound edge to v to weight 0 for each in_neighbor of v.
         //   Since you are at node v the weight of any incoming edge is the same as the weight of v
-        //   itself.
-        //   Therefore we need to update the outbound edges on all neighbors in the in_neighbors[v].
+        //   itself in the index_to_weight collection.
+        //   Therefore we need to update the outbound edges on all neighbors in the in_neighbors
+        //   of v collection.
         // - From the neighbor's perspective set the outbound edge to v to weight 0.
         //
-        // The index_to_in_neighbors_pos is used to find the position of v in the neighbors
-        // out_neighbors / out_neighbors_weighted vectors and that position is the entry position
-        // index in out_neighbors_weighted to update.
+        // The index_to_in_neighbors_out_neighbor_pos_map is used to find the position of v in the
+        // out_neighbors of v's neighbors.
+        // That position is the entry position to index in out_neighbors_weighted to update.
         //
         // ie:
         //   for v in path:
-        //     pos_map = index_to_in_neighbors_pos[v]
-        //     for n in index_to_in_neighbors_out_neighbor_pos_map[v]:
+        //     pos_map = index_to_in_neighbors_out_neighbor_pos_map[v]
+        //     for n in index_to_in_neighbors[v]:
         //       v_pos = pos_map[&n]
         //       out_neighbors_weighted[n][v_pos] = 0
         //
@@ -307,17 +376,37 @@ impl ExplorationData {
                 {
                     pos_map.insert(tail, pos);
                 } else {
-                    panic!("No pos found for head: {} tail: {}", head.index(), tail);
+                    panic!("No pos found in head: {} for tail: {}", head.index(), tail);
                 }
             }
             index_to_in_neighbors_out_neighbor_pos_map.push(pos_map);
         }
 
+        // Populate all_pairs for random pair generation
+        // reverse pair order allowed to stress test routers
+        // no self loops and no super-root as source
+        let super_root_idx = waypoint_to_index[&99999];
+        let mut all_pairs = Vec::with_capacity((num_nodes - 1).pow(2));
+        for i in 0..nodes.len() {
+            if i == super_root_idx {
+                continue;
+            }
+            for j in 0..nodes.len() {
+                if i != j {
+                    all_pairs.push((i, j));
+                }
+            }
+        }
+
         // ---- Fast Graph ----
+        // NOTE: This is only used for ref_graph shortest path distances.
         // NOTE: fast_paths does not allow zero weight edges.
         // Scaling by a weight factor >= max(w(i)) * ∑w(i) allows a nominal weight of 1 to be
         // the reduced 'zero weight' edge cost ensuring the results are correct.
         let weight_factor = ref_graph.edge_weights().sum::<usize>() * max_weight as usize;
+        debug_assert!(weight_factor > 0);
+        debug_assert!(weight_factor * (num_nodes - 1) <= u32::MAX as usize);
+
         let mut input_graph = InputGraph::new();
         for arc_idx in ref_graph.edge_indices() {
             if let Some((u_idx, v_idx)) = ref_graph.edge_endpoints(arc_idx) {
@@ -330,13 +419,14 @@ impl ExplorationData {
         }
         input_graph.freeze();
 
-        // These params provide the fastest query time.
+        // These fastpaths params provide the fastest query time.
         let params = Params::new(0.1, 200, 200, 200); // default: 0.1, 500, 100, 500
         let fast_graph = fast_paths::prepare_with_params(&input_graph, &params);
         let calc = fast_paths::create_calculator(&fast_graph);
 
+        // ---- Return ----
         Self {
-            nodes,
+            all_pairs,
             max_weight,
             num_nodes,
             ref_graph,
@@ -355,6 +445,54 @@ impl ExplorationData {
         }
     }
 
+    /// Returns a subgraph of the reference graph with only the nodes in `nodes`.
+    ///
+    /// NOTE: Edge indices are invalidated as they would be following the removal
+    ///       of each edge with an endpoint in a removed node.
+    pub fn subgraph_stable(&self, nodes: &[usize]) -> StableDiGraph<usize, usize> {
+        let nodes = IntSet::from_iter(nodes.iter().copied());
+        let mut subgraph = self.ref_graph.clone();
+        subgraph.retain_nodes(|_g, n| nodes.contains(&n.index()));
+        subgraph
+    }
+
+    /// Returns whether all `pairs` have paths.
+    pub fn all_have_paths(&self, nodes: &[usize], pairs: &[(usize, usize)]) -> bool {
+        // NOTE: It is assumed that nodes are intermediate nodes and pairs are endpoints.
+        let mut nodes = nodes.to_owned();
+        for &(s, t) in pairs {
+            nodes.push(s);
+            nodes.push(t);
+        }
+
+        let subgraph = self.subgraph_stable(&nodes);
+
+        let mut final_result = true;
+        for (s, t) in pairs {
+            let start_idx = NodeIndex::new(*s);
+            let goal_idx = NodeIndex::new(*t);
+            let result = astar(
+                &subgraph,
+                start_idx,
+                |finish| finish == goal_idx,
+                |e| *e.weight(),
+                |_| 0, // zero heuristic → pure Dijkstra
+            );
+            if result.is_none() {
+                println!(
+                    "missing path from {} to {}",
+                    self.index_to_waypoint[*s], self.index_to_waypoint[*t]
+                );
+                final_result = false;
+            }
+        }
+        final_result
+    }
+
+    /// Dijkstra path finder for a single waypoint pair
+    ///
+    /// # Returns
+    /// Option<(cost, path)>
     pub fn dijkstra_path(&self, start: usize, goal: usize) -> Option<(usize, Vec<usize>)> {
         let start_idx = petgraph::graph::NodeIndex::new(start);
         let goal_idx = petgraph::graph::NodeIndex::new(goal);
@@ -369,41 +507,184 @@ impl ExplorationData {
         .map(|(cost, nodes)| (cost, nodes.into_iter().map(|n| n.index()).collect()))
     }
 
-    pub fn generate_pairs(
-        &self,
+    /// Core logic for generating random pairs with the given constraints.
+    ///
+    /// # Arguments
+    /// * `rng` - Random number generator (seeded or thread-local)
+    /// * `count` - Desired number of valid pairs
+    /// * `allow_super_root` - Whether the super-root node may be used as target
+    /// * `min_cost` - Optional minimum path cost requirement
+    ///
+    /// # Returns
+    /// Vector of (source_idx, target_idx) pairs
+    fn generate_pairs_core<R: Rng>(
+        &mut self,
+        rng: &mut R,
         count: usize,
         allow_super_root: bool,
         min_cost: Option<u32>,
     ) -> Vec<(usize, usize)> {
-        use rand::SeedableRng;
-        use rand::rngs::StdRng;
-        let mut rng = StdRng::seed_from_u64(37337);
-        let mut out = Vec::with_capacity(count);
-        let super_root_index = self.waypoint_to_index[&99999];
+        // NOTE: all_pairs member already filters out self-loops and super-root as a source.
+        let mut all_pairs = self.all_pairs.clone();
+        if !allow_super_root {
+            let super_root_index = self.waypoint_to_index[&99999];
+            all_pairs.retain(|(_, t)| t != &super_root_index);
+        }
+        all_pairs.shuffle(rng);
 
-        while out.len() < count {
-            let s_idx = rng.random_range(0..self.num_nodes);
-            let t_idx = rng.random_range(0..self.num_nodes);
-            if s_idx == t_idx || s_idx == super_root_index {
-                continue;
-            }
-            if !allow_super_root && t_idx == super_root_index {
-                continue;
-            }
+        let min_cost = min_cost.unwrap_or(0);
+        let mut retained_pairs = Vec::with_capacity(count);
 
-            if let Some((_, idx_path)) = self.dijkstra_path(s_idx, t_idx) {
-                let wp_path = self.index_to_waypoint_many(&idx_path);
-                let cost = self.waypoint_to_weight_many(&wp_path).iter().sum::<u32>();
+        while retained_pairs.len() < count {
+            let Some((s, t)) = all_pairs.pop() else {
+                panic!(
+                    "Not enough valid pairs found: {} < {} (lower min_cost?)",
+                    retained_pairs.len(),
+                    count
+                );
+            };
 
-                if min_cost.is_none_or(|m| cost >= m) {
-                    let s_wp = self.index_to_waypoint[s_idx];
-                    let t_wp = self.index_to_waypoint[t_idx];
-                    out.push((s_wp, t_wp));
-                }
+            if self.query_idx_distance(s, t) >= min_cost {
+                retained_pairs.push((s, t));
             }
         }
 
-        out
+        retained_pairs
+    }
+
+    /// Generate pairs using a seeded random number generator for reproducibility.
+    ///
+    /// The generated pairs are guaranteed to have a cost greater than or equal to min_cost
+    /// If min_cost is None, the generated pairs may have any cost
+    ///
+    /// NOTE: All pairs are guaranteed to have a path in self.ref_graph validated via dijkstra_path
+    ///
+    /// Returns a vector of (source_idx, target_idx) pairs
+    pub fn generate_idx_pairs_seeded(
+        &mut self,
+        count: usize,
+        allow_super_root: bool,
+        min_cost: Option<u32>,
+    ) -> Vec<(usize, usize)> {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let mut rng = StdRng::seed_from_u64(37337);
+
+        self.generate_pairs_core(&mut rng, count, allow_super_root, min_cost)
+    }
+
+    /// Generate pairs using a thread-local random number generator
+    ///
+    /// The generated pairs are guaranteed to have a cost greater than or equal to min_cost
+    /// If min_cost is None, the generated pairs may have any cost
+    ///
+    /// NOTE: All pairs are guaranteed to have a path in self.ref_graph validated via dijkstra_path
+    ///
+    /// SAFETY: This function is not deterministic!
+    ///
+    /// Returns a vector (source_idx, target_idx) of pairs
+    pub fn generate_idx_pairs_random(
+        &mut self,
+        count: usize,
+        allow_super_root: bool,
+        min_cost: Option<u32>,
+    ) -> Vec<(usize, usize)> {
+        use rand::rngs::ThreadRng;
+
+        let mut rng = ThreadRng::default();
+
+        self.generate_pairs_core(&mut rng, count, allow_super_root, min_cost)
+    }
+
+    /// Generate pairs using a seeded random number generator for reproducibility.
+    ///
+    /// The generated pairs are guaranteed to have a cost greater than or equal to min_cost
+    /// If min_cost is None, the generated pairs may have any cost
+    ///
+    /// NOTE: All pairs are guaranteed to have a path in self.ref_graph validated via dijkstra_path
+    ///
+    /// Returns a vector of (source_wp, target_wp) pairs
+    pub fn generate_wp_pairs_seeded(
+        &mut self,
+        count: usize,
+        allow_super_root: bool,
+        min_cost: Option<u32>,
+    ) -> Vec<(usize, usize)> {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let mut rng = StdRng::seed_from_u64(37337);
+        let pairs = self.generate_pairs_core(&mut rng, count, allow_super_root, min_cost);
+
+        pairs
+            .into_iter()
+            .map(|(s, t)| (self.index_to_waypoint[s], self.index_to_waypoint[t]))
+            .collect()
+    }
+
+    /// Generate pairs using a thread-local random number generator
+    ///
+    /// The generated pairs are guaranteed to have a cost greater than or equal to min_cost
+    /// If min_cost is None, the generated pairs may have any cost
+    ///
+    /// NOTE: All pairs are guaranteed to have a path in self.ref_graph validated via dijkstra_path
+    ///
+    /// SAFETY: This function is not deterministic!
+    ///
+    /// Returns a vector (source_wp, target_wp) of pairs
+    pub fn generate_wp_pairs_random(
+        &mut self,
+        count: usize,
+        allow_super_root: bool,
+        min_cost: Option<u32>,
+    ) -> Vec<(usize, usize)> {
+        use rand::rngs::ThreadRng;
+
+        let mut rng = ThreadRng::default();
+        let pairs = self.generate_pairs_core(&mut rng, count, allow_super_root, min_cost);
+
+        pairs
+            .into_iter()
+            .map(|(s, t)| (self.index_to_waypoint[s], self.index_to_waypoint[t]))
+            .collect()
+    }
+
+    /// Returns the distance between two nodes in the reference graph
+    ///
+    /// NOTE: This is a fast path finder using fastpaths and the fast graph which
+    ///       uses the same nodes as the reference graph but the edge weights are
+    ///       augmented to be * 10_000 the original weight, except for zero cost
+    ///       edges which are set to a nominal value of 1.
+    ///
+    /// NOTE: mut reference required because fastgraph's calc_path is a mutable method.
+    pub fn query_idx_distance(&mut self, start_idx: usize, goal_idx: usize) -> u32 {
+        if let Some(path) = self.calc.calc_path(&self.fast_graph, start_idx, goal_idx) {
+            path.get_weight() as u32
+        } else {
+            println!(
+                "Check reference graph and fast graph for mismatch, ref_graph should be fully connected."
+            );
+            panic!(
+                "fastpath failed to find path from {} to {}",
+                start_idx, goal_idx
+            );
+        }
+    }
+
+    /// Generate a cutoff heap (priority queue) for the given pairs.
+    ///
+    /// Uses fastpath to find the distance between each pair.
+    ///
+    /// Returns a BinaryHeap of Reverse<(u32, usize)>
+    pub fn generate_cutoff_heap(
+        &mut self,
+        pairs: &[(usize, usize)],
+    ) -> BinaryHeap<Reverse<(u32, usize)>> {
+        let mut cutoffs_heap = BinaryHeap::new();
+        for (i, &(s, t)) in pairs.iter().enumerate() {
+            let fp_weight = self.query_idx_distance(s, t);
+            cutoffs_heap.push(Reverse((fp_weight, i)));
+        }
+        cutoffs_heap
     }
 
     pub fn index_to_waypoint_many(&self, path: &[usize]) -> Vec<usize> {
@@ -426,67 +707,12 @@ impl ExplorationData {
             .collect()
     }
 
-    pub fn query_idx_distance(&mut self, start_idx: usize, goal_idx: usize) -> u32 {
-        if let Some(path) = self.calc.calc_path(&self.fast_graph, start_idx, goal_idx) {
-            path.get_weight() as u32
-        } else {
-            self.num_nodes as u32 * self.max_weight
-        }
-    }
-
-    pub fn sort_by_distance(&mut self, wp_pairs: &mut [(usize, usize)]) {
+    pub fn sort_by_ref_graph_distance(&mut self, wp_pairs: &mut [(usize, usize)]) {
         wp_pairs.sort_by_key(|(s, t)| self.query_idx_distance(*s, *t));
-    }
-
-    pub fn subgraph_stable(&self, nodes: &[usize]) -> StableDiGraph<usize, usize> {
-        let nodes = IntSet::from_iter(nodes.iter().copied());
-        let mut subgraph = self.ref_graph.clone();
-        subgraph.retain_nodes(|_g, n| nodes.contains(&n.index()));
-        subgraph
-    }
-
-    pub fn all_have_paths(&self, nodes: &[usize], pairs: &[(usize, usize)]) -> bool {
-        let mut nodes = nodes.to_vec();
-        for &(s, t) in pairs {
-            nodes.push(s);
-            nodes.push(t);
-        }
-        let subgraph = self.subgraph_stable(&nodes);
-        let mut final_result = true;
-        for (s, t) in pairs {
-            let start_idx = NodeIndex::new(*s);
-            let goal_idx = NodeIndex::new(*t);
-            let result = astar(
-                &subgraph,
-                start_idx,
-                |finish| finish == goal_idx,
-                |e| *e.weight(),
-                |_| 0, // zero heuristic → pure Dijkstra
-            );
-            if result.is_none() {
-                println!(
-                    "no path from {} to {}",
-                    self.index_to_waypoint[*s], self.index_to_waypoint[*t]
-                );
-                final_result = false;
-            }
-        }
-        final_result
-    }
-
-    pub fn generate_cutoff_heap(
-        &mut self,
-        pairs: &[(usize, usize)],
-    ) -> BinaryHeap<Reverse<(u32, usize)>> {
-        let mut cutoffs_heap = BinaryHeap::new();
-        for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_weight = self.query_idx_distance(s, t);
-            cutoffs_heap.push(Reverse((fp_weight, i)));
-        }
-        cutoffs_heap
     }
 }
 
+// MARK: - PDBatchGenerator
 pub struct PDBatchGenerator {
     exploration_data: ExplorationData,
 
@@ -624,6 +850,7 @@ impl PDBatchGenerator {
                 for &(s, t) in self.connected_pairs.difference(&previously_connected_pairs) {
                     batch.push((s, t));
                 }
+                batch.sort();
                 batches.push(batch);
                 previously_connected_pairs = self.connected_pairs.clone();
             }
@@ -635,6 +862,7 @@ impl PDBatchGenerator {
             for &(s, t) in self.connected_pairs.difference(&previously_connected_pairs) {
                 batch.push((s, t));
             }
+            batch.sort();
             batches.push(batch);
         }
 
@@ -685,6 +913,20 @@ impl PDBatchGenerator {
             .into_iter()
             .map(|batch| batch.iter().map(|key| pair_key_to_index[key]).collect())
             .collect()
+    }
+
+    // In the batch generator
+    pub fn generate_pair_batches_with_indices<'a>(
+        &self,
+        pairs: &'a [(usize, usize)],
+        batch_size: usize,
+    ) -> impl Iterator<Item = Vec<((usize, usize), usize)>> + 'a {
+        (0..pairs.len()).step_by(batch_size).map(move |start| {
+            let end = (start + batch_size).min(pairs.len());
+            (start..end)
+                .map(|i| (pairs[i], i)) // pair + its stable index in `pairs`
+                .collect()
+        })
     }
 }
 

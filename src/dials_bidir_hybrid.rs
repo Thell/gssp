@@ -14,7 +14,6 @@
 /// * Contraction Hierarchy cutoff generation
 ///
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 use crate::new_common::{PDBatchGenerator, canonicalize_pairs};
 
@@ -23,7 +22,7 @@ use fixedbitset::FixedBitSet;
 use nohash_hasher::{IntMap, IntSet};
 use smallvec::SmallVec;
 
-pub struct NewDialsBiDirUndirectedRouter {
+pub struct DialsBiDirHybridRouter {
     pub exploration_data: ExplorationData,
 
     // reference graph
@@ -43,7 +42,7 @@ pub struct NewDialsBiDirUndirectedRouter {
     dials_touched_indices: FixedBitSet,
 }
 
-impl NewDialsBiDirUndirectedRouter {
+impl DialsBiDirHybridRouter {
     pub fn new(path: Option<&str>) -> Self {
         let exploration_data = ExplorationData::load_from_json(path);
 
@@ -57,7 +56,7 @@ impl NewDialsBiDirUndirectedRouter {
 
         let num_nodes = exploration_data.num_nodes;
 
-        NewDialsBiDirUndirectedRouter {
+        DialsBiDirHybridRouter {
             exploration_data,
             index_to_weight,
             index_to_in_neighbors,
@@ -72,47 +71,14 @@ impl NewDialsBiDirUndirectedRouter {
         }
     }
 
-    /// Generate the cutoff heap by querying the Fastpaths contraction hierarchy for distances.
-    pub fn generate_cutoff_heap(
-        &mut self,
-        pairs: &[(usize, usize)],
-    ) -> BinaryHeap<Reverse<(u32, usize)>> {
-        let mut cutoffs_heap = BinaryHeap::new();
-        for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_distance = self.exploration_data.query_idx_distance(s, t);
-            cutoffs_heap.push(Reverse((fp_distance, i)));
-        }
-
-        cutoffs_heap
-    }
-
-    /// When pairs.len is less than batching threshold no batching is done
-    pub fn generate_pair_batches(
-        &mut self,
-        pairs: &[(usize, usize)],
-        batching_threshold: usize,
-    ) -> Vec<SmallVec<[(usize, usize); 4]>> {
-        if pairs.len() <= batching_threshold {
-            vec![
-                pairs
-                    .iter()
-                    .cloned()
-                    .collect::<SmallVec<[(usize, usize); 4]>>(),
-            ]
-        } else {
-            self.batch_generator.primal_dual_batch_generator(pairs)
-        }
-    }
-
     pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
         let start_node = *self.exploration_data.waypoint_to_index.get(&start_wp)?;
         let goal_node = *self.exploration_data.waypoint_to_index.get(&goal_wp)?;
 
-        let cutoff_distance = self.exploration_data.num_nodes as u32;
-
         let inbound_neighbors = self.index_to_in_neighbors.clone();
         let weights = self.index_to_weight.clone();
         let outbound_neighbors_weighted = self.index_to_out_neighbors_weighted.clone();
+        let cutoff_distance = self.exploration_data.num_nodes as u32;
 
         if let Some((_, meet)) = self.dials_path_bidir(
             &inbound_neighbors,
@@ -281,7 +247,7 @@ impl NewDialsBiDirUndirectedRouter {
                     for &(neighbor, weight) in &outbound_neighbors_weighted[current_node] {
                         let new_distance = current_distance + weight as u32;
                         if new_distance < self.forward_data[neighbor].0
-                            && new_distance < cutoff_distance
+                            && new_distance < best_distance
                         {
                             self.dials_touched_indices.insert(neighbor);
                             self.forward_data[neighbor] = (new_distance, current_node as u32);
@@ -322,7 +288,7 @@ impl NewDialsBiDirUndirectedRouter {
                     for &neighbor in &inbound_neighbors[current_node] {
                         let new_distance = current_distance + current_node_weight;
                         if new_distance < self.reverse_data[neighbor].0
-                            && new_distance < cutoff_distance
+                            && new_distance < best_distance
                         {
                             self.dials_touched_indices.insert(neighbor);
                             self.reverse_data[neighbor] = (new_distance, current_node as u32);
@@ -357,18 +323,15 @@ impl NewDialsBiDirUndirectedRouter {
     pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
         let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
 
-        let pairs = canonicalize_pairs(pairs);
-        // let pair_index_to_pair_key = pairs
-        //     .iter()
-        //     .enumerate()
-        //     .map(|(i, &(s, t))| (i, (s, t)))
-        //     .collect();
+        // NOTE: Sorting pairs first by target then by source gives better approximations.
+        let mut pairs = canonicalize_pairs(pairs);
+        pairs.sort_by_key(|&(s, t)| (t, s));
 
         let inbound_neighbors = self.index_to_in_neighbors.clone();
         let mut weights = self.index_to_weight.clone();
         let mut outbound_neighbors_weighted = self.index_to_out_neighbors_weighted.clone();
 
-        // All terminals of all pairs are paid for in advance with zero-weight augmentation
+        // // All terminals of all pairs are paid for in advance with zero-weight augmentation
         pairs.iter().for_each(|pair| {
             for v in [pair.0, pair.1] {
                 weights[v] = 0;
@@ -379,7 +342,7 @@ impl NewDialsBiDirUndirectedRouter {
             }
         });
 
-        let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
+        let mut cutoffs_heap = self.exploration_data.generate_cutoff_heap(&pairs);
         let mut used_pairs = FixedBitSet::with_capacity(pairs.len());
 
         // Path rebuilding for the best pair of each round of augmentation.
@@ -388,7 +351,8 @@ impl NewDialsBiDirUndirectedRouter {
         let mut best_reverse_data = vec![(u32::MAX, u32::MAX); self.reverse_data.len()];
         let mut best_meet: usize = usize::MAX;
 
-        for batch in self.generate_pair_batches(&pairs, 50) {
+        // NOTE: Variant A
+        for batch in self.batch_generator.generate_pair_batches(&pairs, 50) {
             let mut active_pairs = batch.to_vec();
 
             loop {
@@ -414,13 +378,19 @@ impl NewDialsBiDirUndirectedRouter {
                         t,
                         best_weight,
                     ) {
-                        best_index = i;
-                        best_pair = Some((s, t));
-                        best_weight = w;
+                        if w < best_weight {
+                            best_index = i;
+                            best_pair = Some((s, t));
+                            best_weight = w;
 
-                        best_forward_data.copy_from_slice(&self.forward_data);
-                        best_reverse_data.copy_from_slice(&self.reverse_data);
-                        best_meet = meet;
+                            best_forward_data.copy_from_slice(&self.forward_data);
+                            best_reverse_data.copy_from_slice(&self.reverse_data);
+                            best_meet = meet;
+
+                            if w == 0 {
+                                break;
+                            }
+                        }
                     }
                 }
 
@@ -453,6 +423,100 @@ impl NewDialsBiDirUndirectedRouter {
             }
         }
 
+        // NOTE: Variant B
+        // let pair_index_to_pair_key: IntMap<usize, (usize, usize)> = pairs
+        //     .iter()
+        //     .enumerate()
+        //     .map(|(i, &(s, t))| (i, (s, t)))
+        //     .collect();
+
+        // let batches =
+        //     self.batch_generator
+        //         .generate_pair_index_batches(&pairs, &pair_index_to_pair_key, 50);
+
+        // for batch in batches {
+        //     loop {
+        //         // Extract tightest remaining cutoff from heap (skipping used pairs)
+        //         // This serves as the starting upper bound for the current batch
+        //         let mut initial_cutoff = u32::MAX;
+        //         while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
+        //             if !used_pairs.contains(idx) {
+        //                 initial_cutoff = w as u32;
+        //                 cutoffs_heap.push(Reverse((w, idx)));
+        //                 break;
+        //             }
+        //         }
+
+        //         let mut best_index = usize::MAX;
+        //         let mut best_weight = initial_cutoff;
+
+        //         for &pair_index in &batch {
+        //             if used_pairs.contains(pair_index) {
+        //                 continue;
+        //             }
+
+        //             let &(s, t) = &pair_index_to_pair_key[&pair_index];
+
+        //             // // Capture pairs connected as a side-effect of connecting other pairs.
+        //             // if self.dstree.query(s, t) {
+        //             //     used_pairs.insert(pair_index);
+        //             //     continue;
+        //             // }
+
+        //             if let Some((w, meet)) = self.dials_path_bidir(
+        //                 &inbound_neighbors,
+        //                 &weights,
+        //                 &outbound_neighbors_weighted,
+        //                 s,
+        //                 t,
+        //                 best_weight,
+        //             ) {
+        //                 if w < best_weight {
+        //                     best_index = pair_index;
+        //                     best_weight = w;
+        //                     best_meet = meet;
+
+        //                     // SAFETY: Struct's predecessor arrays are scratch arrays so capture
+        //                     // them before we overwrite them with the next pair's predecessors
+        //                     best_forward_data.copy_from_slice(&self.forward_data);
+        //                     best_reverse_data.copy_from_slice(&self.reverse_data);
+
+        //                     if w == 0 {
+        //                         break;
+        //                     }
+        //                 }
+        //             }
+        //         }
+
+        //         if best_index == usize::MAX {
+        //             break;
+        //         }
+        //         used_pairs.insert(best_index);
+
+        //         let (s, t) = pair_index_to_pair_key[&best_index];
+        //         let path = self.rebuild_path_bidir_from(
+        //             s,
+        //             t,
+        //             best_meet,
+        //             &best_forward_data,
+        //             &best_reverse_data,
+        //         );
+        //         ordered_removables.extend(&path);
+
+        //         // Zero-weight augmentation to encourage shared paths.
+        //         // Once a node is settled all incoming edges are free
+        //         // and all intermediate nodes are connected.
+        //         for v in path {
+        //             weights[v] = 0;
+        //             let pos_map = &self.index_to_in_neighbors_pos[v];
+        //             for &n in inbound_neighbors[v].iter() {
+        //                 outbound_neighbors_weighted[n][pos_map[&n]].1 = 0;
+        //             }
+        //         }
+        //     }
+        // }
+
+        // Remove duplicates (omit pair terminals)
         let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
         ordered_removables.retain(|&i| seen.insert(i));
         ordered_removables
@@ -465,9 +529,9 @@ mod tests {
 
     #[test]
     fn test_pair_shortest_paths() {
-        let ed = ExplorationData::load_from_json(None);
+        let mut ed = ExplorationData::load_from_json(None);
 
-        let mut router = NewDialsBiDirUndirectedRouter::new(None);
+        let mut router = DialsBiDirHybridRouter::new(None);
 
         let mut passed_test = true;
         let mut tests_processed = 0;
@@ -475,7 +539,8 @@ mod tests {
         let mut gap_greater_than_1_count = 0;
 
         let num_tests = 2_000;
-        let wp_pairs_vec = ed.generate_pairs(num_tests, false, None);
+        let wp_pairs_vec = ed.generate_idx_pairs_seeded(num_tests, false, None);
+
         for (i, &(s_wp, t_wp)) in wp_pairs_vec.iter().enumerate() {
             let s_idx = ed.waypoint_to_index[&s_wp];
             let t_idx = ed.waypoint_to_index[&t_wp];
@@ -547,9 +612,193 @@ mod tests {
     fn test_pairs_are_connected() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut test_router = NewDialsBiDirUndirectedRouter::new(None);
+        let mut test_router = DialsBiDirHybridRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
+        // let wp_pairs_vec = test_router
+        //     .exploration_data
+        //     .generate_pairs_seeded(55, false, Some(1));
+        let wp_pairs_vec = vec![
+            (1101, 1172),
+            (1843, 1365),
+            (1881, 631),
+            (1629, 1784),
+            (24, 613),
+            (2046, 432),
+            (1020, 703),
+            (611, 1780),
+            (1830, 633),
+            (159, 1534),
+            (1161, 1611),
+            (1824, 1522),
+            (629, 1780),
+            (1534, 1719),
+            (1623, 1622),
+            (1770, 1911),
+            (2025, 1543),
+            (633, 1370),
+            (431, 2050),
+            (623, 176),
+            (857, 1831),
+            (658, 1339),
+            (957, 344),
+            (1318, 714),
+            (1712, 1768),
+            (1608, 2040),
+            (27, 1754),
+            (653, 1161),
+            (1888, 45),
+            (1163, 805),
+            (1201, 2028),
+            (443, 1903),
+            (627, 1717),
+            (1830, 1032),
+            (5, 373),
+            (850, 401),
+            (1076, 901),
+            (1770, 1834),
+            (1066, 676),
+            (1696, 480),
+            (659, 2049),
+            (1379, 136),
+            (1892, 1022),
+            (25, 2017),
+            (2025, 1021),
+            (22, 409),
+            (1344, 43),
+            (1871, 1747),
+            (1316, 701),
+            (1822, 435),
+            (439, 835),
+            (1213, 1632),
+            (1602, 911),
+            (632, 1046),
+            (718, 909),
+            (156, 373),
+            (1715, 1023),
+            (1637, 2031),
+            (1911, 2020),
+            (908, 1912),
+            (1005, 835),
+            (1364, 24),
+            (1850, 1219),
+            (1790, 1338),
+            (159, 179),
+            (1539, 626),
+            (1391, 1757),
+            (1707, 156),
+            (303, 1653),
+            (1627, 1165),
+            (1074, 1064),
+            (62, 1010),
+            (1861, 1207),
+            (901, 1010),
+            (1022, 1094),
+            (1100, 2008),
+            (904, 711),
+            (1189, 405),
+            (660, 807),
+            (1506, 1687),
+            (1147, 1094),
+            (373, 1719),
+            (676, 65),
+            (1772, 1632),
+            (1651, 1620),
+            (1561, 1714),
+            (1021, 1832),
+            (1148, 669),
+            (1812, 852),
+            (673, 451),
+            (1352, 1844),
+            (1165, 1815),
+            (1302, 471),
+            (45, 451),
+            (144, 1636),
+            (2030, 1312),
+            (25, 1514),
+            (1170, 1336),
+            (2004, 1641),
+            (616, 1530),
+            (1696, 1848),
+            (1776, 21),
+            (1614, 2043),
+            (488, 152),
+            (439, 1743),
+            (2044, 1029),
+            (1691, 188),
+            (1899, 1908),
+            (1888, 655),
+            (1151, 1383),
+            (102, 1662),
+            (1714, 612),
+            (831, 105),
+            (2042, 663),
+            (958, 1036),
+            (1744, 1512),
+            (1769, 1835),
+            (323, 1856),
+            (1167, 110),
+            (2025, 1863),
+            (1698, 1205),
+            (109, 834),
+            (401, 663),
+            (202, 1504),
+            (1501, 904),
+            (1161, 1794),
+            (64, 160),
+            (1091, 952),
+            (1056, 1620),
+            (479, 2013),
+            (1003, 1008),
+            (1910, 1772),
+            (2041, 1808),
+            (1027, 2030),
+            (2014, 2001),
+            (1344, 2045),
+            (835, 1664),
+            (727, 1529),
+            (49, 134),
+            (1616, 1321),
+            (1388, 1145),
+            (1695, 1659),
+            (1553, 1205),
+            (42, 408),
+            (1101, 1800),
+            (48, 675),
+            (1751, 1817),
+            (1809, 1819),
+            (1218, 1845),
+            (1095, 904),
+            (727, 1075),
+            (1220, 1610),
+            (855, 1032),
+            (1315, 1615),
+            (672, 1775),
+            (1390, 1382),
+            (1817, 1139),
+            (672, 1193),
+            (1838, 1136),
+            (1645, 1825),
+            (134, 1823),
+            (720, 1825),
+            (2020, 431),
+            (1053, 1739),
+            (1345, 440),
+            (1814, 1757),
+            (1617, 722),
+            (441, 1388),
+            (1875, 613),
+            (1693, 1134),
+            (1016, 1073),
+            (672, 1023),
+            (955, 906),
+            (443, 1629),
+            (1657, 707),
+            (957, 1907),
+            (1623, 856),
+            (1883, 1871),
+            (5, 1532),
+            (1669, 1334),
+        ];
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
@@ -579,7 +828,7 @@ mod tests {
     fn test_basic_greedy_shortest_shared_paths_correctness() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut router = NewDialsBiDirUndirectedRouter::new(None);
+        let mut router = DialsBiDirHybridRouter::new(None);
 
         let test_pairs: Vec<(usize, usize)> =
             vec![(144, 26), (131, 1), (1688, 601), (1683, 302), (952, 301)];
@@ -625,7 +874,7 @@ mod tests {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let mut router = NewDialsBiDirUndirectedRouter::new(None);
+        let mut router = DialsBiDirHybridRouter::new(None);
 
         let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
 
@@ -667,7 +916,7 @@ mod tests {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let mut router = NewDialsBiDirUndirectedRouter::new(None);
+        let mut router = DialsBiDirHybridRouter::new(None);
 
         let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
 

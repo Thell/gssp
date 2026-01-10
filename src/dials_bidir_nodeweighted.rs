@@ -328,7 +328,9 @@ impl DialsBiDirNodeWeightedRouter {
     pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
         let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
 
-        let pairs = canonicalize_pairs(pairs);
+        // NOTE: Sorting pairs first by target then by source gives better approximations.
+        let mut pairs = canonicalize_pairs(pairs);
+        pairs.sort_by_key(|&(s, t)| (t, s));
         let pair_index_to_pair_key: IntMap<usize, (usize, usize)> = pairs
             .iter()
             .enumerate()
@@ -445,7 +447,7 @@ mod tests {
         let mut gap_greater_than_1_count = 0;
 
         let num_tests = 2_000;
-        let pairs = ed.generate_pairs(num_tests, false, Some(5));
+        let pairs = ed.generate_wp_pairs_seeded(num_tests, false, Some(5));
         for (i, &(s_wp, t_wp)) in pairs.iter().enumerate() {
             let s_idx = ed.waypoint_to_index[&s_wp];
             let t_idx = ed.waypoint_to_index[&t_wp];
@@ -518,7 +520,9 @@ mod tests {
 
         let mut test_router = DialsBiDirNodeWeightedRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
+        let wp_pairs_vec = test_router
+            .exploration_data
+            .generate_wp_pairs_seeded(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))

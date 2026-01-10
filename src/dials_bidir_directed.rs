@@ -324,7 +324,9 @@ impl DialsBiDirDirectedRouter {
     pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
         let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
 
-        let pairs = canonicalize_pairs(pairs);
+        // NOTE: Sorting pairs first by target then by source gives better approximations.
+        let mut pairs = canonicalize_pairs(pairs);
+        pairs.sort_by_key(|&(s, t)| (t, s));
         let pair_index_to_pair_key = pairs
             .iter()
             .enumerate()
@@ -541,7 +543,9 @@ mod tests {
 
         let mut test_router = DialsBiDirDirectedRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, true, None);
+        let wp_pairs_vec = test_router
+            .exploration_data
+            .generate_wp_pairs_seeded(50, true, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))

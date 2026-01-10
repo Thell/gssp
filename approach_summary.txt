@@ -4,13 +4,15 @@ Dials => Dijkstra's algorithm with Monotone Buckets (Rust custom implementations
 Dijkstra => Dijkstra's algorithm (via Rust PetGraph crate using A* without heuristics)
 
 query_100_random_pairs
-├─ CH                         │ 86.53 µs │
-├─ CCH                        │ 388.7 µs │
-├─ dials_bidir_undirected     │ 426.5 µs │
-├─ dials_bidir_directed       │ 435.0 µs │
-├─ dials_bidir_directed_dst¹  │ 452.0 µs │
-├─ dials_bidir_nodeweighted   │ 449.5 µs │
-├─ dials_undirected           │ 582.3 µs │
+├─ CH                         │ 76.17 µs │
+├─ CCH                        │ 365.8 µs │
+├─ dials_bidir_hybridA        │ 433.1 µs │
+├─ dials_bidir_hybridB        │ 448.4 µs │
+├─ dials_bidir_nodeweighted   │ 450.5 µs │
+├─ dials_bidir_directed_dst¹  │ 468.5 µs │
+├─ dials_bidir_directed       │ 496.1 µs │
+├─ dials_bidir_undirected     │ 497.1 µs │
+├─ dials_undirected           │ 590.9 µs │
 ╰─ dijkstra                   │ 2.414 ms │
 
 ¹ Same direct query code as the non-dst version
@@ -18,45 +20,37 @@ query_100_random_pairs
 greedy_shared_shortest_paths
 │                             │ 5        │ 10       │ 50       │ 75       │ 100      │ 125      │ 150      │ 175      │ 200      │ 250      │ 300      │ Total
 │                             │          │          │          │          │          │          │          │          │          │          │          │
-├─ dials_bidir_undirected     │ 88.93 µs │ 178.4 µs │ 1.304 ms │ 2.128 ms │ 1.973 ms │ 3.201 ms │ 3.683 ms │ 5.151 ms │ 5.677 ms │ 6.934 ms │ 12.46 ms │ 0.043 s
- dials_bidir_undirected          76.42 µs   167.8 µs   1.357 ms   1.966 ms   2.116 ms   3.219 ms   3.871 ms   4.805 ms   5.816 ms   7.754 ms   12.96 ms   0.044
-├─ dials_bidir_directed_dst   │ 111.6 µs │ 257.1 µs │ 1.925 ms │ 2.528 ms │ 2.212 ms │ 4.109 ms │ 5.505 ms │ 4.251 ms │ 4.832 ms │ 5.276 ms │ 12.59 ms │ 0.044 s
- dials_bidir_nodeweighted        41.94 µs   147.1 µs   1.634 ms   2.365 ms   2.306 ms   4.087 ms   4.830 ms   4.717 ms   5.813 ms   6.874 ms   16.68 ms   0.049
- dials_bidir_directed_dst        121.2 µs   291.2 µs   1.986 ms   2.815 ms   2.365 ms   4.694 ms   6.820 ms   5.179 ms   5.415 ms   6.231 ms   15.45 ms   0.051
-├─ dials_bidir_directed       │ 69.46 µs │ 184.0 µs │ 1.415 ms │ 2.278 ms │ 2.222 ms │ 4.448 ms │ 6.652 ms │ 5.299 ms │ 6.673 ms │ 9.039 ms │ 22.10 ms │ 0.060 s
- dials_bidir_directed            63.96 µs   176.3 µs   1.696 ms   2.341 ms   2.185 ms   5.993 ms   6.110 ms   5.653 ms   5.925 ms   7.360 ms   22.32 ms   0.060
-├─ dials_bidir_nodeweighted   │ 76.18 µs │ 197.6 µs │ 1.370 ms │ 2.304 ms │ 2.582 ms │ 4.942 ms │ 6.653 ms │ 7.416 ms │ 8.833 ms │ 12.81 ms │ 22.49 ms │ 0.070 s
-├─ dials_undirected           │ 70.52 µs │ 211.7 µs │ 2.654 ms │ 3.806 ms │ 4.705 ms │ 11.8 ms  │ 15.75 ms │ 16.60 ms │ 22.52 ms │ 37.25 ms │ 66.69 ms │ 0.182 s
-├─ CCH                        │ 1.250 ms │ 1.833 ms │ 9.638 ms │ 17.55 ms │ 28.03 ms │ 41.26 ms │ 58.87 ms │ 77.50 ms │ 99.67 ms │ 153.6 ms │ 219.3 ms │ 0.709 s
+├─ dials_bidir_undirected     │ 75.40 µs │ 153.0 µs │ 1.298 ms │ 1.464 ms │ 2.059 ms │ 3.319 ms │ 4.090 ms │ 4.412 ms │ 4.465 ms │ 4.850 ms │ 10.20 ms │ 0.036 s
+├─ dials_bidir_hybridB        │ 60.56 µs │ 143.2 µs │ 1.388 ms │ 1.718 ms │ 2.266 ms │ 3.609 ms │ 4.472 ms │ 4.554 ms │ 5.052 ms │ 6.388 ms │ 13.87 ms │ 0.044 s
+          test run w check      78.25 µs │ 162.5 µs │ 1.414 ms │ 1.71 ms  │ 2.276 ms │ 3.623 ms │ 4.451 ms │ 4.641 ms │ 5.007 ms │ 6.391 ms │ 13.59 ms │ 0.043 s
+├─ dials_bidir_hybridA        │ 69.94 µs │ 138.6 µs │ 1.548 ms │ 1.679 ms │ 2.124 ms │ 3.685 ms │ 4.531 ms │ 4.778 ms │ 4.746 ms │ 6.313 ms │ 15.07 ms │ 0.045 s
+          test run w check      67.49 µs │ 132.1 µs │ 1.529 ms │ 1.66 ms  │ 2.118 ms │ 3.942 ms │ 4.434 ms │ 4.622 ms │ 4.622 ms │ 6.332 ms │ 14.81 ms │ 0.044 s
+├─ dials_bidir_directed       │ 57.34 µs │ 138.8 µs │ 1.424 ms │ 1.702 ms │ 2.206 ms │ 4.053 ms │ 5.162 ms │ 4.848 ms │ 5.014 ms │ 7.222 ms │ 15.23 ms │ 0.047 s
+├─ dials_bidir_nodeweighted   │ 47.80 µs │ 135.0 µs │ 1.518 ms │ 1.790 ms │ 2.385 ms │ 4.895 ms │ 6.305 ms │ 5.837 ms │ 6.031 ms │ 6.452 ms │ 14.65 ms │ 0.050 s
+├─ dials_bidir_directed_dst   │ 106.4 µs │ 244.6 µs │ 1.879 ms │ 2.235 ms │ 2.802 ms │ 4.773 ms │ 6.102 ms │ 5.602 ms │ 5.567 ms │ 6.657 ms │ 14.91 ms │ 0.051 s
+├─ dials_undirected           │ 63.78 µs │ 255.1 µs │ 2.542 ms │ 5.214 ms │ 8.678 ms │ 16.23 ms │ 10.94 ms │ 19.72 ms │ 24.59 ms │ 29.74 ms │ 62.38 ms │ 0.180 s
+├─ CCH                        │ 837.8 µs │ 1.413 ms │ 8.903 ms │ 16.41 ms │ 26.56 ms │ 39.37 ms │ 55.73 ms │ 73.07 ms │ 92.31 ms │ 144.3 ms │ 203.3 ms │ 0.662 s
 ├─ CH                         │ 4.541 ms │ 6.619 ms │ 32.16 ms │ 50.92 ms │ 70.00 ms │ 91.01 ms │ 116.4 ms │ 143.1 ms │ 173.0 ms │ 233.5 ms │ 301.7 ms │ 1.223 s
 ╰─ dijkstra                   │ 574.6 µs │ 2.514 ms │ 64.10 ms │ 144.4 ms │ 261.3 ms │ 416.9 ms │ 609.2 ms │ 855.9 ms │ 1.104 s  │ 1.767 s  │ 2.538 s  │ 7.764 s
  
 
 Approximation Cost: Lower Value is better
-│                             │ 5   │ 10   │ 50   │ 75   │ 100  │ 125  │ 150  │ 175 │ Total │
-│                             │     │      │      │      │      │      │      │     │       │
-├─ CH                         │ 73¹ │ 125¹ │ 203  │ 236  │ 248  │ 253  │ 240¹ │ 242 │ 1,619 │
-├─ CCH                        │ 73¹ │ 125¹ │ 202  │ 234  │ 246¹ │ 250¹ │ 247  │ 245 │ 1,622 │
-├─ dijkstra                   │ 79  │ 126  │ 201¹ │ 231  │ 249  │ 250¹ │ 245  │ 245 │ 1,626 │
-├─ dials_bidir_directed       │ 79  │ 125¹ │ 202  │ 227¹ │ 255  │ 251  │ 248  │ 242 │ 1,629 │
-├─ dials_bidir_directed_dst   │ 79  │ 125¹ │ 204  │ 227¹ │ 255  │ 254  │ 248  │ 241¹│ 1,633 │
-├─ dials_bidir_nodeweighted   │ 79  │ 126  │ 201¹ │ 233  │ 259  │ 256  │ 253  │ 249 │ 1,656 │
-├─ dials_undirected           │ 79  │ 126  │ 202  │ 232  │ 264  │ 262  │ 256  │ 249 │ 1,670 │
-╰─ dials_bidir_undirected     │ 79  │ 126  │ 202  │ 229  │ 269  │ 258  │ 264  │ 257 │ 1,684 │
+│                             │ 5   │ 10   │ 50   │ 75   │ 100  │ 125  │ 150  │ 175  │ Total │
+│                             │     │      │      │      │      │      │      │      │       │
+├─ dials_bidir_hybridA        │ 79, │ 125  │ 202  │ 228  │ 245  │ 250  │ 239  │ 240  │ 1,608 │
+├─ dials_bidir_hybridB        │ 79  │ 125  │ 202  │ 228  │ 245  │ 250  │ 239  │ 242  │ 1,610 │
+├─ CH                         │ 73¹ │ 125¹ │ 203  │ 236  │ 248  │ 253  │ 240¹ │ 242  │ 1,619 │
+├─ dials_bidir_directed       │ 79  │ 125  │ 204  │ 230  │ 247  │ 251  │ 240  │ 243  │ 1,619 │
+├─ dials_bidir_directed_dst   │ 79  │ 125  │ 204  │ 230  │ 247  │ 251  │ 240  │ 243  │ 1,619 │
+├─ dijkstra                   │ 79  │ 126  │ 201¹ │ 231  │ 249  │ 250¹ │ 245  │ 245  │ 1,626 │ (w/o sort)
+├─ CCH                        │ 73  │ 125  │ 203  │ 236  │ 242  │ 246  │ 254  │ 248  │ 1,627 │
+├─ dials_bidir_undirected     │ 79  │ 126  │ 205  │ 232  │ 244  │ 253  │ 251  │ 248  │ 1,638 │
+├─ dials_bidir_nodeweighted   │ 79  │ 126  │ 203  │ 238  │ 252  │ 254  │ 250  │ 254  │ 1,656 │
+╰─ dials_undirected           │ 79  │ 126  │ 203  │ 239  │ 249  │ 256  │ 251  │ 255  │ 1,658 │
 
 ¹ Lowest value for pair size
 
-    ("dials_bidir_directed", [79, 125, 204, 227, 252, 252, 248, 241]) have_f && have_b
-    ("dials_bidir_directed", [79, 125, 204, 227, 255, 255, 252, 241]) best_meet_node.is_some()
 
-("dials_bidir_nodeweighted", [79, 126, 203, 229, 261, 257, 252, 245]) have_f && have_b
-("dials_bidir_nodeweighted", [79, 126, 203, 233, 260, 258, 256, 249]) best_meet_node.is_some()
-
-("dials_bidir_directed_dst", [79, 125, 204, 227, 255, 253, 249, 241]) have_f && have_b
-("dials_bidir_directed_dst", [79, 125, 204, 227, 255, 253, 248, 244]) best_meet_node.is_some()
-
-  ("dials_bidir_undirected", [79, 126, 202, 232, 260, 258, 254, 247]) have_f && have_b
-  ("dials_bidir_undirected", [79, 126, 202, 232, 261, 263, 257, 252]) best_meet_node.is_some()
 
 "new_dials_bidir_undirected",   79,   125,   202,   229,   251,   252,   244,   240   1,622   A-canonicalized, s,t augmented, sort by weight  
 "new_dials_bidir_undirected",   79,   125,   203,   229,   251,   253,   245,   241   1,626   A + new w==0 handle
@@ -66,16 +60,53 @@ Approximation Cost: Lower Value is better
 "new_dials_bidir_undirected",   79,   126,   201,   233,   259,   257,   252,   247   1,654   sort by wp
 
 
-("dials_bidir_directed_dst", [79, 125, 204, 227, 255, 252, 248, 243])
-("dials_bidir_directed_dst", [79, 125, 204, 229, 255, 254, 249, 244])
+========================================
 
-("dials_bidir_directed", [79, 125, 204, 229, 255, 255, 251, 243]) => haves
-("dials_bidir_directed", [79, 125, 204, 227, 255, 253, 250, 244]) => is_some
+=====
 
+Trial A: Baseline Hybrid Model with old style loop and using have_f/have_b termination condition
+  61.47 µs 165 µs 1.292 ms 2.003 ms 1.735 ms 3.065 ms 3.809 ms 3.798 ms 5.072 ms 5.505 ms 13.01 ms 0.040
+  new_dials_bidir_undirected: [79, 126, 202, 230, 253, 257, 253, 245] (1645)
 
+Trial B: added w==0 to Trial A
+  62.46 µs 192.1 µs 1.4 ms 1.951 ms 1.828 ms 3.438 ms 4.412 ms 3.612 ms 4.887 ms 5.503 ms 11.74 ms 0.039 0.014
+  new_dials_bidir_undirected: [79, 126, 202, 230, 253, 256, 252, 255] (1653)
 
-("dials_bidir_nodeweighted", [79, 126, 203, 229, 259, 254, 249, 244]) => haves
-("dials_bidir_nodeweighted", [79, 126, 203, 233, 258, 255, 253, 245])
+Trial C: added pair canonicalization to Trial A
+  60.93 µs 159.1 µs 1.409 ms 1.82 ms 1.799 ms 3.727 ms 4.5 ms 3.675 ms 4.09 ms 5.152 ms 12.48 ms 0.039 0.0155
+  new_dials_bidir_undirected: [79, 126, 206, 231, 253, 256, 250, 251] (1652)
 
-("dials_bidir_undirected", [79, 126, 202, 233, 262, 262, 256, 248]) 
-("dials_bidir_undirected", [79, 126, 202, 232, 262, 261, 254, 248])
+Trial D: new style loop w/ canonicalization and pair (s,t) augmentation
+54.58 µs 138.6 µs 1.393 ms 1.721 ms 1.838 ms 3.932 ms 4.406 ms 3.668 ms 4.212 ms 5.156 ms 15.24 ms 0.042 0.0156
+new_dials_bidir_undirected: [79, 125, 203, 229, 251, 253, 244, 241] (1625)
+
+Trial E: added w== 0 check to Trial D
+56.75 µs 141.6 µs 1.411 ms 1.865 ms 1.902 ms 3.415 ms 7.572 ms 3.95 ms 4.271 ms 5.344 ms 17.03 ms 0.047 0.0201
+new_dials_bidir_undirected: [79, 125, 203, 227, 251, 253, 244, 242] (1624)
+
+=====
+Since I noticed a _dramatic_ improvement on the new router when using sorted pairs this is a test of implementing
+the same thing on the other routers...
+
+Pre-sorting results (except hybrid which is from the Trials above with the sorting already in place)
+                fast_paths: [73, 125, 203, 235, 248, 253, 240, 242] (1619)
+               routing_kit: [73, 125, 202, 234, 246, 250, 247, 245] (1622)
+        dials_bidir_hybrid: [79, 125, 203, 227, 251, 253, 244, 242] (1624)
+                  dijkstra: [79, 126, 201, 231, 249, 250, 245, 245] (1626)
+  dials_bidir_directed_dst: [79, 125, 204, 227, 255, 254, 249, 244] (1637)
+      dials_bidir_directed: [79, 125, 204, 227, 255, 255, 250, 244] (1639)
+  dials_bidir_nodeweighted: [79, 126, 203, 229, 260, 258, 255, 250] (1660)
+    dials_bidir_undirected: [79, 126, 202, 232, 261, 263, 254, 246] (1663)
+               dials_bidir: [79, 126, 202, 231, 265, 260, 255, 251] (1669)
+
+Post-sorting results
+        dials_bidir_hybrid: [79, 125, 202, 228, 245, 250, 239, 242] (1610) (- 14)
+                fast_paths: [73, 125, 203, 236, 246, 246, 247, 243] (1619) ==
+      dials_bidir_directed: [79, 125, 204, 230, 247, 251, 240, 243] (1619) (- 20)
+  dials_bidir_directed_dst: [79, 125, 204, 230, 247, 251, 240, 243] (1619) (- 18)
+               routing_kit: [73, 125, 203, 236, 242, 246, 254, 248] (1627) (- 5)
+    dials_bidir_undirected: [79, 126, 205, 232, 244, 253, 251, 248] (1638) (- 25)
+                  dijkstra: [79, 126, 203, 235, 252, 250, 253, 249] (1647) (+ 21) ???
+  dials_bidir_nodeweighted: [79, 126, 203, 238, 252, 254, 250, 254] (1656) (- 4)
+               dials_bidir: [79, 126, 203, 239, 249, 256, 251, 255] (1658) (- 11)
+

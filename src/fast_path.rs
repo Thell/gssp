@@ -5,6 +5,8 @@ use fast_paths::{
 };
 use nohash_hasher::IntSet;
 
+use crate::common::canonicalize_pairs;
+
 use super::common::ExplorationData;
 
 #[allow(unused)]
@@ -75,6 +77,10 @@ impl FastPathsRouter {
         if pairs.is_empty() {
             return Vec::new();
         }
+
+        // NOTE: Sorting pairs first by target then by source gives better approximations.
+        let mut pairs = canonicalize_pairs(pairs);
+        pairs.sort_by_key(|&(s, t)| (t, s));
 
         let neighbors = self.exploration_data.index_to_neighbors.clone();
 
@@ -210,7 +216,9 @@ mod tests {
 
         let mut test_router = FastPathsRouter::new(None);
 
-        let wp_pairs_vec = test_router.exploration_data.generate_pairs(50, false, None);
+        let wp_pairs_vec = test_router
+            .exploration_data
+            .generate_wp_pairs_seeded(50, false, None);
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))

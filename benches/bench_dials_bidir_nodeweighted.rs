@@ -8,13 +8,13 @@ use exploration_cch::{
 
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 11] = [5, 10, 50, 75, 100, 125, 150, 175, 200, 250, 300];
 
-#[divan::bench(name = "query_100_random_pairs", sample_count = 1_000)]
+#[divan::bench(name = "query_100_random_pairs", sample_count = 2_000)]
 fn bench_query(bencher: divan::Bencher) {
     let ed = ExplorationData::load_from_json(None);
     let mut router = DialsBiDirNodeWeightedRouter::new(None);
 
     // Keep min_path length short to ensure we have enough pairs
-    let pairs = ed.generate_pairs(100, false, Some(5));
+    let pairs = ed.generate_wp_pairs_seeded(100, false, Some(5));
     let idx_pairs: Vec<(usize, usize)> = pairs
         .iter()
         .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
@@ -41,7 +41,7 @@ fn bench_query(bencher: divan::Bencher) {
 #[divan::bench(
     args = TEST_ARGS_FOR_PAIR_COUNTS,
     name = "greedy_shared_shortest_paths",
-    sample_count = 1_000
+    sample_count = 2_000
 )]
 fn bench_greedy_shared_paths(bencher: divan::Bencher, pair_count: usize) {
     let ed = ExplorationData::load_from_json(None);
@@ -49,7 +49,7 @@ fn bench_greedy_shared_paths(bencher: divan::Bencher, pair_count: usize) {
     let mut router = DialsBiDirNodeWeightedRouter::new(None);
 
     // Keep min_path length short to ensure we have enough pairs
-    let pairs = ed.generate_pairs(pair_count, false, Some(5));
+    let pairs = ed.generate_wp_pairs_seeded(pair_count, false, Some(5));
 
     let idx_pairs: Vec<(usize, usize)> = pairs
         .iter()
