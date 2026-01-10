@@ -9,7 +9,6 @@
 /// * Bi-directional anti-parallel edges with head node weight as edge weight
 ///
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 // use crate::common::canonicalize_pairs;
 
@@ -47,37 +46,6 @@ impl DialsUndirectedRouter {
             distances: vec![u32::MAX; num_nodes],
             predecessors: vec![u32::MAX; num_nodes],
             buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
-        }
-    }
-
-    pub fn generate_cutoff_heap(
-        &mut self,
-        pairs: &[(usize, usize)],
-    ) -> BinaryHeap<Reverse<(usize, usize)>> {
-        let mut cutoffs_heap = BinaryHeap::new();
-        for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_weight = self.exploration_data.query_idx_distance(s, t);
-            cutoffs_heap.push(Reverse((fp_weight, i)));
-        }
-
-        cutoffs_heap
-    }
-
-    /// When pairs.len is less than batching threshold no batching is done
-    pub fn generate_pair_batches(
-        &mut self,
-        pairs: &[(usize, usize)],
-        batching_threshold: usize,
-    ) -> Vec<SmallVec<[(usize, usize); 4]>> {
-        if pairs.len() <= batching_threshold {
-            vec![
-                pairs
-                    .iter()
-                    .cloned()
-                    .collect::<SmallVec<[(usize, usize); 4]>>(),
-            ]
-        } else {
-            self.batch_generator.primal_dual_batch_generator(pairs)
         }
     }
 
@@ -220,12 +188,12 @@ impl DialsUndirectedRouter {
 
         let neighbors = self.exploration_data.index_to_neighbors.clone();
         let mut adj = self.exploration_data.index_to_weighted_neighbors.clone();
-        let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
+        let mut cutoffs_heap = self.exploration_data.generate_cutoff_heap(&pairs);
         let mut used_pairs = vec![false; pairs.len()];
 
         let mut best_pred = vec![u32::MAX; self.predecessors.len()];
 
-        for batch in self.generate_pair_batches(&pairs, 50) {
+        for batch in self.batch_generator.generate_pair_batches(&pairs, 50) {
             let mut active_pairs = batch.to_vec();
 
             loop {

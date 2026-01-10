@@ -47,6 +47,7 @@ pub struct ExplorationNodeData {
 
 pub struct ExplorationData {
     all_pairs: Vec<(usize, usize)>,
+    base_town_indices: IntSet<usize>,
     pub num_nodes: usize,
     pub max_weight: u32,
     pub ref_graph: StableDiGraph<usize, usize>,
@@ -68,6 +69,7 @@ impl fmt::Debug for ExplorationData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExplorationData")
             .field("all_pairs", &self.all_pairs)
+            .field("base_town_indices", &self.base_town_indices)
             .field("num_nodes", &self.num_nodes)
             .field("max_weight", &self.max_weight)
             .field("ref_graph", &self.ref_graph)
@@ -99,6 +101,7 @@ impl Clone for ExplorationData {
         let cloned_fast_graph = self.fast_graph.clone();
         Self {
             all_pairs: self.all_pairs.clone(),
+            base_town_indices: self.base_town_indices.clone(),
             num_nodes: self.num_nodes,
             max_weight: self.max_weight,
             ref_graph: self.ref_graph.clone(),
@@ -211,12 +214,12 @@ impl ExplorationData {
             "Duplicate waypoint key found (reserved for SUPER_ROOT): 99999"
         );
 
-        let base_towns: Vec<_> = nodes.iter().filter(|n| n.is_base_town).collect();
+        let base_town_nodes: Vec<_> = nodes.iter().filter(|n| n.is_base_town).cloned().collect();
         nodes.push(ExplorationNodeData {
             waypoint_key: 99999,
             need_exploration_point: 0,
             is_base_town: true,
-            in_neighbors: base_towns.iter().map(|n| n.waypoint_key).collect(),
+            in_neighbors: base_town_nodes.iter().map(|n| n.waypoint_key).collect(),
             out_neighbors: vec![],
             extra: HashMap::new(),
             position: Position {
@@ -424,9 +427,18 @@ impl ExplorationData {
         let fast_graph = fast_paths::prepare_with_params(&input_graph, &params);
         let calc = fast_paths::create_calculator(&fast_graph);
 
+        // Primal Dual Basetowns - Exclude super root
+        let base_town_indices: IntSet<usize> = IntSet::from_iter(
+            base_town_nodes
+                .iter()
+                .map(|base_town_node| waypoint_to_index[&base_town_node.waypoint_key])
+                .filter(|&idx| idx != super_root_idx),
+        );
+
         // ---- Return ----
         Self {
             all_pairs,
+            base_town_indices,
             max_weight,
             num_nodes,
             ref_graph,
@@ -716,24 +728,24 @@ impl ExplorationData {
 pub struct PDBatchGenerator {
     exploration_data: ExplorationData,
 
-    pd_x: IntSet<usize>, // nodes
-    pd_y: Vec<u32>,      // weights
+    settled_nodes: IntSet<usize>, // nodes
+    paid_weight: Vec<u32>,        // weights
     connected_pairs: RapidHashSet<(usize, usize)>,
-    terminal_to_root: Vec<(usize, usize)>,
+    terminal_to_root: IntMap<usize, usize>,
 }
 
 impl PDBatchGenerator {
     pub fn new(exploration_data: &ExplorationData) -> Self {
         let exploration_data = exploration_data.clone();
         let connected_pairs = RapidHashSet::default();
-        let terminal_to_root = Vec::new();
+        let terminal_to_root = IntMap::default();
         let pd_x = IntSet::default();
         let pd_y = vec![0; exploration_data.ref_graph.node_count()];
 
         Self {
             exploration_data,
-            pd_x,
-            pd_y,
+            settled_nodes: pd_x,
+            paid_weight: pd_y,
             connected_pairs,
             terminal_to_root,
         }
@@ -768,32 +780,56 @@ impl PDBatchGenerator {
         frontier
     }
 
-    /// Populate connected_pairs as frontier covers pairs
-    fn find_connected_pairs(&mut self, violated: &mut IntSet<usize>) -> bool {
-        use petgraph::algo::tarjan_scc;
+    /// Returns true if any violated sets are found
+    ///
+    /// SAFETY: This function drives the PDBatchGenerator via side effects!
+    /// - Mutates `violated` such that it contains all violated sets
+    /// - Mutates `self.connected_pairs` such that it contains all connected pairs
+    ///
+    /// Requires:
+    /// - exploration_data ensuring that if super root is present it is weakly connected
+    ///   from all base towns (base_town -> super_root).
+    /// - base_town_indices
+    ///
+    /// SAFETY: Since ref_graph's super_root is inbound connections only, it is assumed
+    ///         that the super_root is always isolated. Therefore we need to utilize
+    ///         the base_town_indices to check if a super terminal is in the current set
+    ///         with a base town, meaning it connects to the super_root.
+    fn update_violations(&mut self, violated: &mut IntSet<usize>) -> bool {
+        let super_root_index = self.exploration_data.waypoint_to_index[&99999];
 
-        let subgraph = self.ref_subgraph_stable(&self.pd_x);
+        let x = &self.settled_nodes;
+        let subgraph = self.ref_subgraph_stable(x);
+
         let components: Vec<IntSet<usize>> = tarjan_scc(&subgraph)
             .into_iter()
             .map(|comp| comp.iter().map(|nidx| nidx.index()).collect())
             .collect();
 
         for cc in &components {
+            // NOTE: PD Approximation is purely additive so we can safely avoid duplicated checks.
             let tmp_connected_pairs = self.connected_pairs.clone();
-            let active_terminals = self
+            let active_pairs = self
                 .terminal_to_root
                 .iter()
-                .filter(|p| !tmp_connected_pairs.contains(&(p.0, p.1)));
+                .filter(|&(s, t)| !tmp_connected_pairs.contains(&(*s, *t)));
 
-            for (terminal, root) in active_terminals {
-                let terminal_in_cc = cc.contains(&terminal);
-                let root_in_cc = cc.contains(&root);
+            for (s, t) in active_pairs {
+                let terminal_in_cc = cc.contains(&s);
+
+                let root_in_cc = if t == &super_root_index {
+                    cc.intersection(&self.exploration_data.base_town_indices)
+                        .next()
+                        .is_some()
+                } else {
+                    cc.contains(&t)
+                };
 
                 if !terminal_in_cc && !root_in_cc {
                     continue;
                 }
                 if terminal_in_cc && root_in_cc {
-                    self.connected_pairs.insert((*terminal, *root));
+                    self.connected_pairs.insert((*s, *t));
                 } else {
                     violated.extend(cc.iter().cloned());
                     break;
@@ -804,43 +840,57 @@ impl PDBatchGenerator {
         !violated.is_empty()
     }
 
-    // Accumulate newly connected pairs into batches
-    pub fn primal_dual_batch_generator(
+    /// Accumulate connected pairs of each tightening of violated pairs into batches.
+    ///
+    /// # Requires
+    /// - super_root must not be a source node in any pair
+    ///
+    ///
+    /// Returns a vector of batches.
+    fn primal_dual_batch_generator(
         &mut self,
         pairs: &[(usize, usize)],
     ) -> Vec<SmallVec<[(usize, usize); 4]>> {
-        // NOTE: x must contain all terminals of the pairs being processed.
-        self.pd_x.clear();
-        self.pd_x.extend(pairs.iter().flat_map(|&(s, t)| [s, t]));
-        self.pd_y = vec![0; self.exploration_data.ref_graph.node_count()];
-        self.connected_pairs.clear();
+        let super_root_index = self.exploration_data.waypoint_to_index[&99999];
 
+        // Initialize terminal_to_root mappings for violated pairs
         self.terminal_to_root.clear();
         for &(s, t) in pairs {
-            // NOTE: Technically this will be terminal, root pairs in the NodeRouter project,
-            // (where the roots would be base towns) instead of random terminals like we are
-            // using for this project... so at least we should canonicalize terminal-to-root order
-            if s > t {
-                self.terminal_to_root.push((t, s));
-                continue;
-            }
-            self.terminal_to_root.push((s, t));
+            assert!(
+                s != super_root_index,
+                "super root must not be a source node!"
+            );
+            self.terminal_to_root.insert(s, t);
         }
 
+        // Initialize settlement with all terminals from pairs _excluding_ super root.
+        self.settled_nodes.clear();
+        self.settled_nodes
+            .extend(pairs.iter().flat_map(|&(s, t)| [s, t]));
+        self.settled_nodes.remove(&super_root_index);
+
+        // Initialize paid weights where all terminals from pairs have pre-paid weight
+        self.paid_weight = vec![0; self.exploration_data.ref_graph.node_count()];
+        for &idx in self.settled_nodes.iter() {
+            self.paid_weight[idx] = self.exploration_data.index_to_weight[idx];
+        }
+
+        // Initialize connected pairs
+        self.connected_pairs.clear();
+        let mut previously_connected_pairs = self.connected_pairs.clone();
+
+        let mut batches = Vec::new();
         let mut violated = IntSet::with_capacity_and_hasher(
             self.exploration_data.ref_graph.node_count(),
             BuildNoHashHasher::default(),
         );
 
-        let mut batches = Vec::new();
-
-        let mut previously_connected_pairs = self.connected_pairs.clone();
-        while self.find_connected_pairs(&mut violated) {
+        while self.update_violations(&mut violated) {
             let violated_frontier = self.find_frontier_nodes(&violated);
             for &v in violated_frontier.iter() {
-                self.pd_y[v] += 1;
-                if self.pd_y[v] >= self.exploration_data.index_to_weight[v] {
-                    self.pd_x.insert(v);
+                self.paid_weight[v] += 1;
+                if self.paid_weight[v] >= self.exploration_data.index_to_weight[v] {
+                    self.settled_nodes.insert(v);
                 }
             }
             violated.clear();
@@ -869,7 +919,12 @@ impl PDBatchGenerator {
         batches
     }
 
-    /// When pairs.len is less than batching threshold no batching is done
+    /// Generates batches of original pairs.
+    ///
+    /// Requires that:
+    /// - super_root is not a source node in any pair.
+    ///
+    /// When pairs.len() ≤ batching_threshold, returns a single batch of all indices.
     pub fn generate_pair_batches(
         &mut self,
         pairs: &[(usize, usize)],
@@ -890,8 +945,7 @@ impl PDBatchGenerator {
     /// Generates batches of original pair indices (0..pairs.len()).
     ///
     /// Requires that:
-    /// - `pairs` is pre-canonicalized (min, max) order.
-    /// - `pair_index_to_pair_key` maps index → canonical pair.
+    /// - super_root is not a source node in any pair.
     ///
     /// When pairs.len() ≤ batching_threshold, returns a single batch of all indices.
     pub fn generate_pair_index_batches(
@@ -915,7 +969,15 @@ impl PDBatchGenerator {
             .collect()
     }
 
-    // In the batch generator
+    /// Generates batches of original pair indices (0..pairs.len()).
+    ///
+    /// The batched pairs are those that went tight in the same iteration
+    /// of the Node Weighted Primal-Dual approximation.
+    ///
+    /// Requires that:
+    /// - `pair_index_to_pair_key` maps index → pair.
+    ///
+    /// When pairs.len() ≤ batching_threshold, returns a single batch of all indices.
     pub fn generate_pair_batches_with_indices<'a>(
         &self,
         pairs: &'a [(usize, usize)],

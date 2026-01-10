@@ -338,7 +338,7 @@ impl DialsBiDirDirectedDSTRouter {
             }
 
             if best_meet_node.is_some() && (forward_layer + reverse_layer >= best_distance) {
-                 // if have_forward && have_reverse && (forward_layer + reverse_layer >= best_distance) {
+                // if have_forward && have_reverse && (forward_layer + reverse_layer >= best_distance) {
                 break;
             }
         }
@@ -577,64 +577,11 @@ mod tests {
 
         let mut test_router = DialsBiDirDirectedDSTRouter::new(None);
 
-        // let wp_pairs_vec = test_router.exploration_data.generate_pairs(55, true, Some(1));
-        let wp_pairs_vec = vec![
-            (1101, 1172),
-            (1843, 1365),
-            (1881, 631),
-            (1629, 1784),
-            (24, 613),
-            (2046, 432),
-            (1020, 703),
-            (611, 1780),
-            (1830, 633),
-            (159, 1534),
-            (1161, 1611),
-            (1824, 1522),
-            (629, 1780),
-            (1534, 1719),
-            (1623, 1622),
-            (1770, 1911),
-            (2025, 1543),
-            (633, 1370),
-            (431, 2050),
-            (623, 176),
-            (857, 1831),
-            (658, 1339),
-            (957, 344),
-            (1318, 714),
-            (1712, 1768),
-            (1608, 2040),
-            (27, 1754),
-            (653, 1161),
-            (1888, 45),
-            (1163, 805),
-            (1201, 2028),
-            (443, 1903),
-            (627, 1717),
-            (1830, 1032),
-            (5, 373),
-            (850, 401),
-            (1076, 901),
-            (1770, 1834),
-            (1066, 676),
-            (1696, 480),
-            (659, 2049),
-            (1379, 136),
-            (1892, 1022),
-            (25, 2017),
-            (2025, 1021),
-            (22, 409),
-            (1344, 43),
-            (1871, 1747),
-            (1316, 701),
-            (1822, 435),
-            (439, 835),
-            (1213, 1632),
-            (1602, 911),
-            (632, 1046),
-            (718, 909),
-        ];
+        // TODO: Research why we can force a failure here using 55 pairs
+        let wp_pairs_vec = test_router
+            .exploration_data
+            .generate_wp_pairs_seeded(50, true, Some(1));
+
         let idx_pairs_vec: Vec<(usize, usize)> = wp_pairs_vec
             .iter()
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))

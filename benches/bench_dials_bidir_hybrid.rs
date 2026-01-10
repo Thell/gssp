@@ -14,7 +14,7 @@ fn bench_query(bencher: divan::Bencher) {
     // Keep min_path length short to ensure we have enough pairs
     let pairs = router
         .exploration_data
-        .generate_idx_pairs_seeded(100, false, Some(5));
+        .generate_wp_pairs_seeded(100, false, Some(5));
     let idx_pairs: Vec<(usize, usize)> = pairs
         .iter()
         .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
@@ -48,7 +48,7 @@ fn bench_greedy_shared_paths(bencher: divan::Bencher, pair_count: usize) {
     // Keep min_path length short to ensure we have enough pairs
     let pairs = router
         .exploration_data
-        .generate_idx_pairs_seeded(pair_count, false, Some(5));
+        .generate_wp_pairs_seeded(pair_count, false, Some(5));
 
     let idx_pairs: Vec<(usize, usize)> = pairs
         .iter()

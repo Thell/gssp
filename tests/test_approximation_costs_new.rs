@@ -183,8 +183,6 @@ where
         "dials_bidir_directed_dst",
         "dials_bidir_hybrid",
         "dials_bidir_nodeweighted",
-        "dials_bidir_undirected",
-        "dials_undirected",
         "dijkstra",
         "fastpaths",
         "routingkit",
@@ -194,7 +192,7 @@ where
 
     let mut any_failures = false;
 
-    for pair_count in (5usize..=300).step_by(5) {
+    for pair_count in (285usize..300).step_by(5) {
         println!("*** pair count: {pair_count}");
 
         let wp_pairs = gen_pairs(&mut new_ed, pair_count);

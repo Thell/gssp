@@ -19,7 +19,6 @@
 /// * Contraction Hierarchy cutoff generation
 ///
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 use crate::common::{PDBatchGenerator, canonicalize_pairs};
 
@@ -65,37 +64,6 @@ impl DialsBiDirUndirectedRouter {
             forward_buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
             reverse_buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
             dials_touched_indices: FixedBitSet::with_capacity(num_nodes),
-        }
-    }
-
-    pub fn generate_cutoff_heap(
-        &mut self,
-        pairs: &[(usize, usize)],
-    ) -> BinaryHeap<Reverse<(usize, usize)>> {
-        let mut cutoffs_heap = BinaryHeap::new();
-        for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_weight = self.exploration_data.query_idx_distance(s, t);
-            cutoffs_heap.push(Reverse((fp_weight, i)));
-        }
-
-        cutoffs_heap
-    }
-
-    /// When pairs.len is less than batching threshold no batching is done
-    pub fn generate_pair_batches(
-        &mut self,
-        pairs: &[(usize, usize)],
-        batching_threshold: usize,
-    ) -> Vec<SmallVec<[(usize, usize); 4]>> {
-        if pairs.len() <= batching_threshold {
-            vec![
-                pairs
-                    .iter()
-                    .cloned()
-                    .collect::<SmallVec<[(usize, usize); 4]>>(),
-            ]
-        } else {
-            self.batch_generator.primal_dual_batch_generator(pairs)
         }
     }
 
@@ -349,14 +317,14 @@ impl DialsBiDirUndirectedRouter {
             .exploration_data
             .rev_index_to_weighted_neighbors
             .clone();
-        let mut cutoffs_heap = self.generate_cutoff_heap(&pairs);
+        let mut cutoffs_heap = self.exploration_data.generate_cutoff_heap(&pairs);
         let mut used_pairs = FixedBitSet::with_capacity(pairs.len());
 
         let mut best_forward_data = vec![(u32::MAX, u32::MAX); self.forward_data.len()];
         let mut best_reverse_data = vec![(u32::MAX, u32::MAX); self.reverse_data.len()];
         let mut best_meet: usize = usize::MAX;
 
-        for batch in self.generate_pair_batches(&pairs, 50) {
+        for batch in self.batch_generator.generate_pair_batches(&pairs, 50) {
             let mut active_pairs = batch.to_vec();
 
             loop {
