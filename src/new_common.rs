@@ -63,6 +63,16 @@ pub struct ExplorationData {
     pub input_graph: InputGraph,
     pub fast_graph: FastGraph,
     pub calc: PathCalculator, // doesn't implement Clone or Debug so we have to make our own.
+    pub leaf_index_to_parent_index: IntMap<usize, usize>,
+    pub reduced_ref_graph: StableDiGraph<usize, usize>,
+    pub reduced_index_to_in_neighbors: Vec<SmallVec<[usize; 4]>>,
+    pub reduced_index_to_in_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>>,
+    pub reduced_index_to_out_neighbors: Vec<SmallVec<[usize; 4]>>,
+    pub reduced_index_to_out_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>>,
+    pub reduced_index_to_in_neighbors_pos: Vec<IntMap<usize, usize>>,
+    pub reduced_input_graph: InputGraph,
+    pub reduced_fast_graph: FastGraph,
+    pub reduced_calc: PathCalculator, // doesn't implement Clone or Debug so we have to make our own.
 }
 
 impl fmt::Debug for ExplorationData {
@@ -91,6 +101,34 @@ impl fmt::Debug for ExplorationData {
             .field("input_graph", &self.input_graph)
             .field("fast_graph", &self.fast_graph)
             .field("calc", &"PathCalculator(...)")
+            .field(
+                "leaf_index_to_parent_index",
+                &self.leaf_index_to_parent_index,
+            )
+            .field("reduced_ref_graph", &self.reduced_ref_graph)
+            .field(
+                "reduced_index_to_in_neighbors",
+                &self.reduced_index_to_in_neighbors,
+            )
+            .field(
+                "reduced_index_to_in_neighbors_weighted",
+                &self.reduced_index_to_in_neighbors_weighted,
+            )
+            .field(
+                "reduced_index_to_out_neighbors",
+                &self.reduced_index_to_out_neighbors,
+            )
+            .field(
+                "reduced_index_to_out_neighbors_weighted",
+                &self.reduced_index_to_out_neighbors_weighted,
+            )
+            .field(
+                "reduced_index_to_in_neighbors_pos",
+                &self.reduced_index_to_in_neighbors_pos,
+            )
+            .field("reduced_input_graph", &self.reduced_input_graph)
+            .field("reduced_fast_graph", &self.reduced_fast_graph)
+            .field("reduced_calc", &"PathCalculator(...)")
             .finish()
     }
 }
@@ -99,6 +137,7 @@ impl Clone for ExplorationData {
     /// Fastpaths doesn't implement Clone so we have to make our own.
     fn clone(&self) -> Self {
         let cloned_fast_graph = self.fast_graph.clone();
+        let reduced_cloned_fast_graph = self.reduced_fast_graph.clone();
         Self {
             all_pairs: self.all_pairs.clone(),
             base_town_indices: self.base_town_indices.clone(),
@@ -117,6 +156,20 @@ impl Clone for ExplorationData {
             input_graph: self.input_graph.clone(),
             fast_graph: cloned_fast_graph.clone(),
             calc: fast_paths::create_calculator(&cloned_fast_graph),
+            leaf_index_to_parent_index: self.leaf_index_to_parent_index.clone(),
+            reduced_ref_graph: self.reduced_ref_graph.clone(),
+            reduced_index_to_in_neighbors: self.reduced_index_to_in_neighbors.clone(),
+            reduced_index_to_in_neighbors_weighted: self
+                .reduced_index_to_in_neighbors_weighted
+                .clone(),
+            reduced_index_to_out_neighbors: self.reduced_index_to_out_neighbors.clone(),
+            reduced_index_to_out_neighbors_weighted: self
+                .reduced_index_to_out_neighbors_weighted
+                .clone(),
+            reduced_index_to_in_neighbors_pos: self.reduced_index_to_in_neighbors_pos.clone(),
+            reduced_input_graph: self.reduced_input_graph.clone(),
+            reduced_fast_graph: reduced_cloned_fast_graph.clone(),
+            reduced_calc: fast_paths::create_calculator(&cloned_fast_graph),
         }
     }
 }
@@ -427,6 +480,160 @@ impl ExplorationData {
         let fast_graph = fast_paths::prepare_with_params(&input_graph, &params);
         let calc = fast_paths::create_calculator(&fast_graph);
 
+        // ---- Reduced Reference Graph ----
+        // We essentially redo everything we did above but on the reduced reference graph...
+        // NOTE: All leaf nodes of ref_graph are removed and a mapping is created from the leaf
+        //       node to its parent node.
+        // NOTE: Since ref_graph was previously guaranteed to have all edges bi-directed except
+        //       the super root, the reduced ref_graph is also guaranteed to have all edges
+        //       bi-directed except the super root.
+        let mut leaf_index_to_parent_index =
+            IntMap::with_capacity_and_hasher(num_nodes - 1, BuildNoHashHasher::default());
+        for node in ref_graph.node_indices() {
+            if ref_graph
+                .neighbors_directed(node, Direction::Incoming)
+                .count()
+                == 1
+            {
+                let parent = ref_graph
+                    .neighbors_directed(node, Direction::Incoming)
+                    .next()
+                    .unwrap();
+                leaf_index_to_parent_index.insert(node.index(), parent.index());
+            }
+        }
+        let removables = IntSet::from_iter(leaf_index_to_parent_index.keys().copied());
+        let mut reduced_ref_graph = ref_graph.clone();
+        reduced_ref_graph.retain_nodes(|_g, n| !removables.contains(&n.index()));
+
+        // SAFETY: The reduced reference graph is built with the same assumption as the ref_graph
+        //         that all nodes are reachable from the in and out neighbors except the super root.
+        let mut cc = tarjan_scc(&reduced_ref_graph);
+        cc.sort_by_key(|c| c.len());
+        debug_assert!(cc.len() == 2, "cc.len(): {}", cc.len());
+        debug_assert!(
+            cc[1].len() == num_nodes - removables.len() - 1,
+            "cc[1].len(): {}",
+            cc[1].len()
+        );
+        debug_assert!(cc[0].len() == 1, "cc[0].len(): {}", cc[0].len());
+        debug_assert!(
+            cc[0][0].index() == waypoint_to_index[&99999],
+            "super root not isolated"
+        );
+
+        // SAFETY: reference_graph should not be modified after this point!
+        let reduced_ref_graph = reduced_ref_graph;
+
+        // ---- Build Reduced Neighbor Mappings ----
+        // SAFETY: **We need to ensure a 1:1 mapping between ref_graph and reduced_ref_graph
+        //         indices within the lookup vectors!**
+        //
+        // Stable Graphs guarantee that the removal of nodes does not change indices and our vec
+        // indices must do the same thing.
+        let mut reduced_index_to_in_neighbors: Vec<SmallVec<[usize; 4]>> =
+            Vec::with_capacity(num_nodes);
+        let mut reduced_index_to_out_neighbors: Vec<SmallVec<[usize; 4]>> =
+            Vec::with_capacity(num_nodes);
+        let mut reduced_index_to_in_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>> =
+            Vec::with_capacity(num_nodes);
+        let mut reduced_index_to_out_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>> =
+            Vec::with_capacity(num_nodes);
+
+        for node_idx in ref_graph.node_indices() {
+            let is_removed_leaf = leaf_index_to_parent_index.contains_key(&node_idx.index());
+            let mut in_neighbors: SmallVec<[usize; 4]> = if is_removed_leaf {
+                SmallVec::new()
+            } else {
+                reduced_ref_graph
+                    .neighbors_directed(node_idx, Direction::Incoming)
+                    .map(|n| n.index())
+                    .collect()
+            };
+            let mut out_neighbors: SmallVec<[usize; 4]> = if is_removed_leaf {
+                SmallVec::new()
+            } else {
+                reduced_ref_graph
+                    .neighbors_directed(node_idx, Direction::Outgoing)
+                    .map(|n| n.index())
+                    .collect()
+            };
+
+            // Sorted in ascending order by node weight
+            in_neighbors.sort_by_key(|&i| index_to_weight[i]);
+            out_neighbors.sort_by_key(|&i| index_to_weight[i]);
+
+            // [(neighbor_index, neighbor_weight), ...]
+            let in_neighbors_weighted: SmallVec<[(usize, u32); 4]> = in_neighbors
+                .iter()
+                .map(|&i| (i, index_to_weight[i] as u32))
+                .collect();
+            let out_neighbors_weighted: SmallVec<[(usize, u32); 4]> = out_neighbors
+                .iter()
+                .map(|&i| (i, index_to_weight[i] as u32))
+                .collect();
+
+            reduced_index_to_in_neighbors.push(in_neighbors);
+            reduced_index_to_out_neighbors.push(out_neighbors);
+            reduced_index_to_in_neighbors_weighted.push(in_neighbors_weighted);
+            reduced_index_to_out_neighbors_weighted.push(out_neighbors_weighted);
+        }
+
+        // NOTE: When doing bidir Dial's for paths the forward and reverse paths are built separately.
+        // - forward is built using the out_neighbors / out_neighbors_weighted.
+        // - reverse is built using the in_neighbors / in_neighbors_weighted.
+        //
+        // Refer to the comments in the ref_graph section for more details.
+        let mut reduced_index_to_in_neighbors_out_neighbor_pos_map: Vec<IntMap<usize, usize>> =
+            Vec::with_capacity(num_nodes);
+
+        for head in ref_graph.node_indices() {
+            let is_removed_leaf = leaf_index_to_parent_index.contains_key(&head.index());
+            let pos_map: IntMap<usize, usize> = if is_removed_leaf {
+                IntMap::default()
+            } else {
+                let mut pos_map = IntMap::<usize, usize>::default();
+                for &tail in &reduced_index_to_in_neighbors[head.index()] {
+                    if let Some(pos) = reduced_index_to_out_neighbors[tail]
+                        .iter()
+                        .position(|&idx| idx == head.index())
+                    {
+                        pos_map.insert(tail, pos);
+                    } else {
+                        panic!("No pos found in head: {} for tail: {}", head.index(), tail);
+                    }
+                }
+                pos_map
+            };
+            reduced_index_to_in_neighbors_out_neighbor_pos_map.push(pos_map);
+        }
+
+        // NOTE: Unlike the main ref_graph building section we skip the population of the
+        // all_pairs for random pair generation since that is used by testing/benching to
+        // simulate the external inputs and the ref_graph is used for that.
+
+        // ---- Fast Graph ----
+        // NOTE: This is only used for reduced_ref_graph shortest path distances.
+        // See notes in the ref_graph section for more details.
+
+        // We re-use the weight_factor from the ref_graph to scale the weights.
+        let mut reduced_input_graph = InputGraph::new();
+        for arc_idx in reduced_ref_graph.edge_indices() {
+            if let Some((u_idx, v_idx)) = reduced_ref_graph.edge_endpoints(arc_idx) {
+                let mut w = reduced_ref_graph.edge_weight(arc_idx).unwrap() * weight_factor;
+                if w == 0 {
+                    w = 1;
+                }
+                reduced_input_graph.add_edge(u_idx.index(), v_idx.index(), w);
+            }
+        }
+        reduced_input_graph.freeze();
+
+        // We re-use the params from the ref_graph to prepare the fast_graph.
+        let reduced_fast_graph = fast_paths::prepare_with_params(&reduced_input_graph, &params);
+        let reduced_calc = fast_paths::create_calculator(&reduced_fast_graph);
+
+        // ---- Base Towns ----
         // Primal Dual Basetowns - Exclude super root
         let base_town_indices: IntSet<usize> = IntSet::from_iter(
             base_town_nodes
@@ -434,6 +641,18 @@ impl ExplorationData {
                 .map(|base_town_node| waypoint_to_index[&base_town_node.waypoint_key])
                 .filter(|&idx| idx != super_root_idx),
         );
+
+        // NOTE: Each of the following is safely shared between the ref_graph and the reduced_ref_graph
+        // as long as the usage is for its intended mapping and not for munging of the graph membership.
+        // - index_to_waypoint,
+        // - index_to_weight,
+        // - waypoint_to_index,
+        // - waypoint_to_weight,
+
+        assert!(index_to_in_neighbors.len() == num_nodes);
+        assert!(index_to_out_neighbors.len() == num_nodes);
+        assert!(index_to_in_neighbors_weighted.len() == num_nodes);
+        assert!(index_to_out_neighbors_weighted.len() == num_nodes);
 
         // ---- Return ----
         Self {
@@ -454,6 +673,16 @@ impl ExplorationData {
             input_graph,
             fast_graph,
             calc,
+            leaf_index_to_parent_index,
+            reduced_ref_graph,
+            reduced_index_to_in_neighbors,
+            reduced_index_to_out_neighbors,
+            reduced_index_to_in_neighbors_weighted,
+            reduced_index_to_out_neighbors_weighted,
+            reduced_index_to_in_neighbors_pos: reduced_index_to_in_neighbors_out_neighbor_pos_map,
+            reduced_input_graph,
+            reduced_fast_graph,
+            reduced_calc,
         }
     }
 
@@ -461,14 +690,24 @@ impl ExplorationData {
     ///
     /// NOTE: Edge indices are invalidated as they would be following the removal
     ///       of each edge with an endpoint in a removed node.
-    pub fn subgraph_stable(&self, nodes: &[usize]) -> StableDiGraph<usize, usize> {
+    pub fn subgraph_stable(
+        &self,
+        nodes: &[usize],
+        use_reduced: Option<bool>,
+    ) -> StableDiGraph<usize, usize> {
         let nodes = IntSet::from_iter(nodes.iter().copied());
-        let mut subgraph = self.ref_graph.clone();
+        let mut subgraph = if use_reduced.unwrap_or(false) {
+            self.reduced_ref_graph.clone()
+        } else {
+            self.ref_graph.clone()
+        };
         subgraph.retain_nodes(|_g, n| nodes.contains(&n.index()));
         subgraph
     }
 
     /// Returns whether all `pairs` have paths.
+    ///
+    /// NOTE: All valid paths within reduced_ref_graph are used are valid in ref_graph.
     pub fn all_have_paths(&self, nodes: &[usize], pairs: &[(usize, usize)]) -> bool {
         // NOTE: It is assumed that nodes are intermediate nodes and pairs are endpoints.
         let mut nodes = nodes.to_owned();
@@ -477,7 +716,7 @@ impl ExplorationData {
             nodes.push(t);
         }
 
-        let subgraph = self.subgraph_stable(&nodes);
+        let subgraph = self.subgraph_stable(&nodes, None);
 
         let mut final_result = true;
         for (s, t) in pairs {
@@ -505,12 +744,22 @@ impl ExplorationData {
     ///
     /// # Returns
     /// Option<(cost, path)>
-    pub fn dijkstra_path(&self, start: usize, goal: usize) -> Option<(usize, Vec<usize>)> {
+    pub fn dijkstra_path(
+        &self,
+        start: usize,
+        goal: usize,
+        use_reduced: Option<bool>,
+    ) -> Option<(usize, Vec<usize>)> {
         let start_idx = petgraph::graph::NodeIndex::new(start);
         let goal_idx = petgraph::graph::NodeIndex::new(goal);
 
+        let graph = if use_reduced.unwrap_or(false) {
+            &self.reduced_ref_graph
+        } else {
+            &self.ref_graph
+        };
         astar(
-            &self.ref_graph,
+            graph,
             start_idx,
             |finish| finish == goal_idx,
             |e| *e.weight(),
@@ -547,6 +796,12 @@ impl ExplorationData {
         let min_cost = min_cost.unwrap_or(0);
         let mut retained_pairs = Vec::with_capacity(count);
 
+        // NOTE: While all pairs are valid, we may not have enough to satisfy the count
+        //       requirement.
+
+        // Consider (u,v) == (v,u) as duplicate pairs
+        let mut seen = RapidHashSet::default();
+
         while retained_pairs.len() < count {
             let Some((s, t)) = all_pairs.pop() else {
                 panic!(
@@ -556,7 +811,14 @@ impl ExplorationData {
                 );
             };
 
-            if self.query_idx_distance(s, t) >= min_cost {
+            let is_duplicate = seen.contains(&(s, t)) || seen.contains(&(t, s));
+            if is_duplicate {
+                continue;
+            }
+            seen.insert((s, t));
+
+            // NOTE: pair generation should always mimic external data input from the full graph.
+            if self.query_idx_distance(s, t, Some(false)) >= min_cost {
                 retained_pairs.push((s, t));
             }
         }
@@ -565,6 +827,9 @@ impl ExplorationData {
     }
 
     /// Generate pairs using a seeded random number generator for reproducibility.
+    ///
+    /// NOTE: Pairs for reduced_ref_graph and ref_graph are the same since the pairs represent
+    ///       external inputs.
     ///
     /// The generated pairs are guaranteed to have a cost greater than or equal to min_cost
     /// If min_cost is None, the generated pairs may have any cost
@@ -586,6 +851,9 @@ impl ExplorationData {
     }
 
     /// Generate pairs using a thread-local random number generator
+    ///
+    /// NOTE: Pairs for reduced_ref_graph and ref_graph are the same since the pairs represent
+    ///       external inputs.
     ///
     /// The generated pairs are guaranteed to have a cost greater than or equal to min_cost
     /// If min_cost is None, the generated pairs may have any cost
@@ -609,6 +877,9 @@ impl ExplorationData {
     }
 
     /// Generate pairs using a seeded random number generator for reproducibility.
+    ///
+    /// NOTE: Pairs for reduced_ref_graph and ref_graph are the same since the pairs represent
+    ///       external inputs.
     ///
     /// The generated pairs are guaranteed to have a cost greater than or equal to min_cost
     /// If min_cost is None, the generated pairs may have any cost
@@ -662,14 +933,29 @@ impl ExplorationData {
 
     /// Returns the distance between two nodes in the reference graph
     ///
+    /// SAFETY: **The path length of ref_graph and reduced_ref_graph will not match
+    ///         for any pair containing a leaf node! All other pairs should match.**
+    ///
     /// NOTE: This is a fast path finder using fastpaths and the fast graph which
     ///       uses the same nodes as the reference graph but the edge weights are
     ///       augmented to be * 10_000 the original weight, except for zero cost
     ///       edges which are set to a nominal value of 1.
     ///
     /// NOTE: mut reference required because fastgraph's calc_path is a mutable method.
-    pub fn query_idx_distance(&mut self, start_idx: usize, goal_idx: usize) -> u32 {
-        if let Some(path) = self.calc.calc_path(&self.fast_graph, start_idx, goal_idx) {
+    pub fn query_idx_distance(
+        &mut self,
+        start_idx: usize,
+        goal_idx: usize,
+        use_reduced: Option<bool>,
+    ) -> u32 {
+        let path = if use_reduced.unwrap_or(false) {
+            self.reduced_calc
+                .calc_path(&self.reduced_fast_graph, start_idx, goal_idx)
+        } else {
+            self.calc.calc_path(&self.fast_graph, start_idx, goal_idx)
+        };
+
+        if let Some(path) = path {
             path.get_weight() as u32
         } else {
             println!(
@@ -690,21 +976,24 @@ impl ExplorationData {
     pub fn generate_cutoff_heap(
         &mut self,
         pairs: &[(usize, usize)],
+        use_reduced: Option<bool>,
     ) -> BinaryHeap<Reverse<(u32, usize)>> {
         let mut cutoffs_heap = BinaryHeap::new();
         for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_weight = self.query_idx_distance(s, t);
+            let fp_weight = self.query_idx_distance(s, t, use_reduced);
             cutoffs_heap.push(Reverse((fp_weight, i)));
         }
         cutoffs_heap
     }
 
+    /// NOTE: This is safe to use on both ref_graph and reduced_ref_graph.
     pub fn index_to_waypoint_many(&self, path: &[usize]) -> Vec<usize> {
         path.iter()
             .map(|&idx| self.index_to_waypoint[idx])
             .collect()
     }
 
+    /// NOTE: This is safe to use on both ref_graph and reduced_ref_graph.
     pub fn index_to_weight_many(&self, indices: &[usize]) -> Vec<u32> {
         indices
             .iter()
@@ -712,6 +1001,7 @@ impl ExplorationData {
             .collect()
     }
 
+    /// NOTE: This is safe to use on both ref_graph and reduced_ref_graph.
     pub fn waypoint_to_weight_many(&self, waypoints: &[usize]) -> Vec<u32> {
         waypoints
             .iter()
@@ -719,12 +1009,26 @@ impl ExplorationData {
             .collect()
     }
 
-    pub fn sort_by_ref_graph_distance(&mut self, wp_pairs: &mut [(usize, usize)]) {
-        wp_pairs.sort_by_key(|(s, t)| self.query_idx_distance(*s, *t));
+    pub fn sort_by_ref_graph_distance(
+        &mut self,
+        wp_pairs: &mut [(usize, usize)],
+        use_reduced: Option<bool>,
+    ) {
+        wp_pairs.sort_by_key(|(s, t)| self.query_idx_distance(*s, *t, use_reduced));
     }
 }
 
 // MARK: - PDBatchGenerator
+
+/// Primal-dual batch generator
+///
+/// SAFETY: This is safe to use on both ref_graph and reduced_ref_graph.
+///         Since reduced_ref_graph is a subgraph of ref_graph,
+///         any pair connectivity violation on reduced_ref_graph is also a violation on ref_graph.
+///         Since only leaf nodes are removed from ref_graph,
+///         any pair connectivity violation on ref_graph is also a violation on reduced_ref_graph
+///         if and only if the pair is not a leaf and its' parent. (leaf, parent) is not a violation
+///         by definition.
 pub struct PDBatchGenerator {
     exploration_data: ExplorationData,
 
@@ -851,7 +1155,9 @@ impl PDBatchGenerator {
         &mut self,
         pairs: &[(usize, usize)],
     ) -> Vec<SmallVec<[(usize, usize); 4]>> {
+        let num_nodes = self.exploration_data.num_nodes;
         let super_root_index = self.exploration_data.waypoint_to_index[&99999];
+        let index_to_weight = self.exploration_data.index_to_weight.clone();
 
         // Initialize terminal_to_root mappings for violated pairs
         self.terminal_to_root.clear();
@@ -870,9 +1176,9 @@ impl PDBatchGenerator {
         self.settled_nodes.remove(&super_root_index);
 
         // Initialize paid weights where all terminals from pairs have pre-paid weight
-        self.paid_weight = vec![0; self.exploration_data.ref_graph.node_count()];
+        self.paid_weight = vec![0; num_nodes];
         for &idx in self.settled_nodes.iter() {
-            self.paid_weight[idx] = self.exploration_data.index_to_weight[idx];
+            self.paid_weight[idx] = index_to_weight[idx];
         }
 
         // Initialize connected pairs
@@ -880,16 +1186,14 @@ impl PDBatchGenerator {
         let mut previously_connected_pairs = self.connected_pairs.clone();
 
         let mut batches = Vec::new();
-        let mut violated = IntSet::with_capacity_and_hasher(
-            self.exploration_data.ref_graph.node_count(),
-            BuildNoHashHasher::default(),
-        );
+        let mut violated =
+            IntSet::with_capacity_and_hasher(num_nodes, BuildNoHashHasher::default());
 
         while self.update_violations(&mut violated) {
             let violated_frontier = self.find_frontier_nodes(&violated);
             for &v in violated_frontier.iter() {
                 self.paid_weight[v] += 1;
-                if self.paid_weight[v] >= self.exploration_data.index_to_weight[v] {
+                if self.paid_weight[v] >= index_to_weight[v] {
                     self.settled_nodes.insert(v);
                 }
             }

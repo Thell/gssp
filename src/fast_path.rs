@@ -1,8 +1,5 @@
 // fast_path.rs
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
 use fast_paths::{
     FastGraph, InputGraph, Params, ParamsWithOrder, PathCalculator, ShortestPath,
     prepare_with_order_with_params,
@@ -191,7 +188,7 @@ mod tests {
             let t_wp = idx_to_wp[t_idx];
 
             let router_path = router.query_wp(s_wp, t_wp);
-            let dijkstra_path = ed.dijkstra_path(s_idx, t_idx);
+            let dijkstra_path = ed.dijkstra_path(s_idx, t_idx, Some(false));
 
             match (router_path, dijkstra_path) {
                 (Some(router_path), Some((_, dijkstra_path))) => {

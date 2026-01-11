@@ -1,4 +1,4 @@
-// new_dials_bidir_undirected.rs
+// dials_bidir_hybrid.rs
 
 /// Implementation of Bi-directional Dial's algorithm.
 ///
@@ -331,7 +331,7 @@ impl DialsBiDirHybridRouter {
         let mut weights = self.index_to_weight.clone();
         let mut outbound_neighbors_weighted = self.index_to_out_neighbors_weighted.clone();
 
-        // // All terminals of all pairs are paid for in advance with zero-weight augmentation
+        // All terminals of all pairs are paid for in advance with zero-weight augmentation
         pairs.iter().for_each(|pair| {
             for v in [pair.0, pair.1] {
                 weights[v] = 0;
@@ -342,7 +342,9 @@ impl DialsBiDirHybridRouter {
             }
         });
 
-        let mut cutoffs_heap = self.exploration_data.generate_cutoff_heap(&pairs);
+        let mut cutoffs_heap = self
+            .exploration_data
+            .generate_cutoff_heap(&pairs, Some(false));
         let mut used_pairs = FixedBitSet::with_capacity(pairs.len());
 
         // Path rebuilding for the best pair of each round of augmentation.
@@ -552,7 +554,7 @@ mod tests {
             tests_processed += 1;
 
             let router_path = router.query_wp(s_wp, t_wp);
-            let dijkstra_path = ed.dijkstra_path(s_idx, t_idx);
+            let dijkstra_path = ed.dijkstra_path(s_idx, t_idx, Some(false));
 
             match (router_path, dijkstra_path) {
                 (Some(router_path), Some((_, dijkstra_path))) => {

@@ -4,15 +4,15 @@ Dials => Dijkstra's algorithm with Monotone Buckets (Rust custom implementations
 Dijkstra => Dijkstra's algorithm (via Rust PetGraph crate using A* without heuristics)
 
 query_100_random_pairs
-├─ CH                         │ 76.17 µs │
-├─ CCH                        │ 365.8 µs │
-├─ dials_bidir_hybridA        │ 433.1 µs │
+├─ CH                         │ 76.17 µs │ 82
+├─ CCH                        │ 365.8 µs │ 370
+├─ dials_bidir_hybridA        │ 433.1 µs │ 455
 ├─ dials_bidir_hybridB        │ 448.4 µs │
-├─ dials_bidir_nodeweighted   │ 450.5 µs │
-├─ dials_bidir_directed_dst¹  │ 468.5 µs │
-├─ dials_bidir_directed       │ 496.1 µs │
-├─ dials_bidir_undirected     │ 497.1 µs │
-├─ dials_undirected           │ 590.9 µs │
+├─ dials_bidir_nodeweighted   │ 450.5 µs │ 453
+├─ dials_bidir_directed_dst¹  │ 468.5 µs │ 461
+├─ dials_bidir_directed       │ 496.1 µs │ 481
+├─ dials_bidir_undirected     │ 497.1 µs │ 461
+├─ dials_undirected           │ 590.9 µs │ 612
 ╰─ dijkstra                   │ 2.414 ms │
 
 ¹ Same direct query code as the non-dst version
@@ -110,3 +110,52 @@ Post-sorting results
   dials_bidir_nodeweighted: [79, 126, 203, 238, 252, 254, 250, 254] (1656) (- 4)
                dials_bidir: [79, 126, 203, 239, 249, 256, 251, 255] (1658) (- 11)
 
+=============================
+Rework
+=============================
+
+CH  => Contraction Hierarchy (Rust FastPaths crate)
+CCH => Customizable Contraction Hierarchy (C++ RoutingKit library via Rust RoutingKit crate)
+Dials => Dijkstra's algorithm with Monotone Buckets (Rust custom implementations)
+Dijkstra => Dijkstra's algorithm (via Rust PetGraph crate using A* without heuristics)
+
+query_100_random_pairs
+├─ CH                         │ 76.17 µs │
+├─ CCH                        │ 406.4 µs │
+├─ dials_bidir_hybridA        │ 467.4 µs │
+├─ dials_bidir_nodeweighted   │ 446.2 µs │
+├─ dials_bidir_directed_dst¹  │ 476.1 µs │
+├─ dials_bidir_directed       │ 471.7 µs │
+╰─ dijkstra                   │          │
+
+
+greedy_shared_shortest_paths
+│                             │ 5        │ 10       │ 50       │ 75       │ 100      │ 125      │ 150      │ 175      │ 200      │ 250      │ 300      │ Total
+│                             │          │          │          │          │          │          │          │          │          │          │          │
+├─ dials_bidir_directed       │ 66.29 µs │ 150.2 µs │ 1.455 ms │ 1.653 ms │ 2.150 ms │ 3.033 ms │ 3.798 ms │ 3.081 ms │ 3.276 ms │ 3.972 ms │ 13.24 ms │ 0.036 s
+├─ dials_bidir_directed_dst   │ 112.0 µs │ 246.6 µs │ 1.846 ms │ 1.964 ms │ 2.500 ms │ 3.773 ms │ 4.514 ms │ 3.501 ms │ 3.505 ms │ 3.840 ms │ 14.07 ms │ 0.040 s
+├─ dials_bidir_hybridA        │ 67.27 µs │ 184.8 µs │ 1.933 ms │ 3.111 ms │ 2.903 ms │ 3.364 ms │ 4.754 ms │ 5.440 ms │ 6.330 ms │ 6.275 ms │ 9.894 ms │ 0.044 s
+├─ dials_bidir_nodeweighted   │ 75.83 µs │ 207.8 µs │ 2.010 ms │ 1.905 ms │ 2.830 ms │ 4.943 ms │ 5.789 ms │ 4.410 ms │ 4.060 ms │ 5.002 ms │ 12.80 ms │ 0.044 s
+├─ CCH                        │ 1.019 ms │ 1.623 ms │ 8.765 ms │ 16.72 ms │ 26.44 ms │ 38.15 ms │ 55.84 ms │ 72.08 ms │ 93.58 ms │ 144.1 ms │ 213.6 ms │ 0.672 s
+├─ CH                         │ 4.101 ms │ 6.545 ms │ 31.93 ms │ 50.67 ms │ 70.16 ms │ 92.84 ms │ 122.2 ms │ 144.6 ms │ 172.5 ms │ 233.9 ms │ 307.5 ms │ 1.237 s
+╰─ dijkstra                   │ 
+
+
+#Pairs   Base       Reduced
+├─ 5     59.98 µs   70.90 µs
+├─ 10    170.6 µs   128.4 µs
+├─ 50    1.896 ms   0.973 ms
+├─ 75    3.059 ms   1.920 ms
+├─ 100   2.801 ms   1.901 ms
+├─ 125   3.382 ms   2.291 ms
+├─ 150   4.714 ms   2.718 ms
+├─ 175   5.509 ms   3.452 ms
+├─ 200   6.556 ms   3.522 ms
+├─ 250   6.304 ms   4.102 ms
+╰─ 300   8.351 ms   5.015 ms
+
+NumPairs             5   10  15   20   25   30   35   40   45   50   55   60   65   70   75   80   85   90   95   100  105  110  115  120  
+dials_hybrid:       [71, 98, 144, 157, 168, 178, 182, 184, 199, 190, 212, 214, 211, 218, 225, 235, 232, 231, 229, 239, 236, 233, 235, 235, 235, 232, 230, 232, 226, 222, 222, 223, 222, 225, 222, 219, 213, 214, 215, 213] (8321)
+fast_paths:         [71, 99, 145, 161, 169, 180, 188, 187, 199, 200, 205, 208, 216, 221, 230, 241, 241, 240, 242, 247, 243, 238, 240, 244, 244, 248, 246, 251, 246, 241, 233, 235, 234, 231, 228, 225, 223, 228, 228, 229] (8625)
+dials_bidir_hybrid: [71, 98, 145, 160, 171, 172, 184, 184, 200, 200, 208, 208, 219, 217, 230, 238, 236, 238, 241, 251, 247, 241, 238, 240, 238, 239, 236, 239, 235, 234, 229, 231, 223, 224, 221, 215, 213, 215, 216, 214] (8459)
+dijkstra:           [71, 99, 145, 160, 171, 172, 184, 184, 200, 200, 208, 208, 219, 217, 230, 238, 236, 238, 242, 251, 247, 241, 238, 240, 238, 239, 236, 239, 237, 233, 229, 231, 223, 224, 221, 215, 213, 215, 217, 215] (8464)
