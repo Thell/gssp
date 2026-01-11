@@ -12,3 +12,5 @@ pub mod fast_path;
 pub mod routing_kit;
 
 pub mod dials_bidir_hybrid;
+
+pub mod scored;

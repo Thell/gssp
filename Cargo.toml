@@ -30,6 +30,7 @@ rapidhash = "4.2.0"
 smallvec = "1.15.1"
 indexmap = { version = "2.12.1", features = ["serde"] }
 fixedbitset = "0.5.7"
+hashbrown = "0.16.1"
 
 [[bench]]
 name = "bench_dials_bidir_hybrid"
@@ -47,9 +48,9 @@ harness = false
 name = "bench_dials_bidir_directed_dst"
 harness = false
 
-# [[bench]]
-# name = "bench_dijkstra"
-# harness = false
+[[bench]]
+name = "bench_dijkstra"
+harness = false
 
 [[bench]]
 name = "bench_fastpaths"

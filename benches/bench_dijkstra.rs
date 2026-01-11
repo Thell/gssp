@@ -3,22 +3,32 @@ fn main() {
 }
 
 use exploration_cch::dijkstra::DijkstraRouter;
+use petgraph::graph::NodeIndex;
 
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 11] = [5, 10, 50, 75, 100, 125, 150, 175, 200, 250, 300];
 
 #[divan::bench(name = "query_100_random_pairs", sample_count = 2_000)]
 fn bench_query(bencher: divan::Bencher) {
-    let router = DijkstraRouter::new(None);
+    let mut router = DijkstraRouter::new(None);
 
     // Keep min_path length short to ensure we have enough pairs
     let pairs = router
         .exploration_data
         .generate_wp_pairs_seeded(100, false, Some(5));
-    let graph = &router.graph;
+    let nodeindex_pairs = pairs
+        .iter()
+        .map(|&(from, to)| {
+            (
+                NodeIndex::new(router.exploration_data.waypoint_to_index[&from]),
+                NodeIndex::new(router.exploration_data.waypoint_to_index[&to]),
+            )
+        })
+        .collect::<Vec<_>>();
 
     bencher.bench_local(|| {
-        for &(from, to) in &pairs {
-            divan::black_box(router.dijkstra_path(graph, from, to));
+        for &(from, to) in &nodeindex_pairs {
+            let res = router.bidirectional_dials(&router.graph.clone(), from, to, None);
+            divan::black_box(res);
         }
     });
 }
