@@ -1,18 +1,26 @@
 // fast_path.rs
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use fast_paths::{
-    FastGraph, InputGraph, Params, ParamsWithOrder, PathCalculator, prepare_with_order_with_params,
+    FastGraph, InputGraph, Params, ParamsWithOrder, PathCalculator, ShortestPath,
+    prepare_with_order_with_params,
 };
 use nohash_hasher::IntSet;
 
-use crate::common::canonicalize_pairs;
-
-use super::common::ExplorationData;
+use crate::new_common::ExplorationData;
+use crate::new_common::PDBatchGenerator;
+use crate::new_common::canonicalize_pairs;
 
 #[allow(unused)]
 pub struct FastPathsRouter {
     pub exploration_data: ExplorationData,
 
+    // PD generator
+    pub batch_generator: PDBatchGenerator,
+
+    // Fastpaths
     pub input_graph: InputGraph,
     pub fast_graph: FastGraph,
     pub calc: PathCalculator,
@@ -22,13 +30,15 @@ pub struct FastPathsRouter {
 impl FastPathsRouter {
     pub fn new(path: Option<&str>) -> Self {
         let exploration_data = ExplorationData::load_from_json(path);
-        let ref_graph = &exploration_data.ref_graph;
+
+        let batch_generator = PDBatchGenerator::new(&exploration_data);
 
         // NOTE: fast_paths does not allow zero weight edges.
         // Scaling by a weight factor >= max(w(i)) * ∑w(i) allows a nominal weight of 1 to be
         // the reduced 'zero weight' edge cost ensuring the results are correct.
         // I've rounded up to 10_000 for simplisticity.
         let mut input_graph = InputGraph::new();
+        let ref_graph = &exploration_data.ref_graph;
         for arc_idx in ref_graph.edge_indices() {
             if let Some((u_idx, v_idx)) = ref_graph.edge_endpoints(arc_idx) {
                 let mut w = ref_graph.edge_weight(arc_idx).unwrap() * 10_000;
@@ -38,7 +48,6 @@ impl FastPathsRouter {
                 input_graph.add_edge(u_idx.index(), v_idx.index(), w);
             }
         }
-
         input_graph.freeze();
 
         // These params provide the fastest preparation time.
@@ -54,6 +63,7 @@ impl FastPathsRouter {
 
         FastPathsRouter {
             exploration_data,
+            batch_generator,
             input_graph,
             fast_graph,
             calc,
@@ -70,77 +80,90 @@ impl FastPathsRouter {
         Some(self.exploration_data.index_to_waypoint_many(path))
     }
 
-    pub fn greedy_shortest_shared_paths(
-        &mut self,
-        pairs: &Vec<(usize, usize)>, // (start_idx, goal_idx)
-    ) -> Vec<usize> {
-        if pairs.is_empty() {
-            return Vec::new();
-        }
+    pub fn greedy_shortest_shared_paths(&mut self, pairs: &Vec<(usize, usize)>) -> Vec<usize> {
+        let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
 
         // NOTE: Sorting pairs first by target then by source gives better approximations.
         let mut pairs = canonicalize_pairs(pairs);
         pairs.sort_by_key(|&(s, t)| (t, s));
 
-        let neighbors = self.exploration_data.index_to_neighbors.clone();
+        let inbound_neighbors = self.exploration_data.index_to_in_neighbors.clone();
+        let mut input_graph = self.input_graph.clone();
 
-        let mut active_pairs = pairs.clone();
+        // All terminals of all pairs are paid for in advance with zero-weight augmentation
+        input_graph.thaw();
+        pairs.iter().for_each(|pair| {
+            for v in [pair.0, pair.1] {
+                for &n in inbound_neighbors[v].iter() {
+                    input_graph.add_edge(n, v, 0);
+                }
+            }
+        });
+        input_graph.freeze();
 
         // Smaller values mean slower queries, more shortcuts, but a faster preparation.
         let params = ParamsWithOrder::new(0); // default 100
-
-        let mut input_graph = self.input_graph.clone();
         let mut fast_graph =
             prepare_with_order_with_params(&input_graph, &self.node_ordering, &params)
                 .expect("node ordering should prepare graph");
         let mut calc = fast_paths::create_calculator(&fast_graph);
 
-        let mut ordered_removables: Vec<usize> =
-            Vec::with_capacity(self.exploration_data.num_nodes);
+        for batch in self.batch_generator.generate_pair_batches(&pairs, 50) {
+            let mut active_pairs = batch.to_vec();
 
-        while let Some((i, _pair, shortest_path)) = active_pairs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &(s, t))| {
-                calc.calc_path(&fast_graph, s, t)
-                    .map(|path| (i, (s, t), path))
-            })
-            .min_by_key(|(_, _, path)| path.get_weight())
-        {
-            active_pairs.swap_remove(i);
+            loop {
+                let mut best_index = usize::MAX;
+                let mut best_path: Option<ShortestPath> = None;
+                let mut best_weight = u32::MAX;
 
-            let path = shortest_path.get_nodes();
-            ordered_removables.extend(path);
+                for (i, &(s, t)) in active_pairs.iter().enumerate() {
+                    if let Some(shortest_path) = calc.calc_path(&fast_graph, s, t) {
+                        let w = shortest_path.get_weight() as u32;
+                        if w < best_weight {
+                            best_index = i;
+                            best_weight = w;
+                            best_path = Some(shortest_path);
 
-            input_graph.thaw();
-            // for window in path_nodes.windows(2) {
-            //     // NOTE: fast_paths does not allow zero weight edges
-            //     // so we use a nominal weight of 1 which is the reduced 'zero weight' edge cost
-            //     // after the initial scaling by weight_factor was applied to the input graph.
-            //     // This is not ideal as the hop count becomes a part of the weight, but it works.
-            //     input_graph.add_edge_bidir(window[0], window[1], 1);
-            // }
-            // Zero-weight augmentation to encourage shared paths.
-            // Once a node is settled it is paid for and all incoming edges are free.
-            for &v in path {
-                for &u in &neighbors[v] {
-                    input_graph.add_edge(u, v, 1);
+                            if w == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if let Some(shortest_path) = best_path {
+                    active_pairs.swap_remove(best_index);
+
+                    let path = shortest_path.get_nodes();
+                    ordered_removables.extend(path);
+
+                    // Zero-weight augmentation to encourage shared paths.
+                    // Once a node is settled it is paid for and all incoming edges are free.
+                    // NOTE: fast_paths does not allow zero weight edges
+                    // so we use a nominal weight of 1 which is the reduced 'zero weight' edge cost
+                    // after the initial scaling by weight_factor was applied to the input graph.
+                    // This is not ideal as the hop count becomes a part of the weight, but it works.
+                    input_graph.thaw();
+                    for &v in path {
+                        for &u in &inbound_neighbors[v] {
+                            input_graph.add_edge(u, v, 1);
+                        }
+                    }
+                    input_graph.freeze();
+                    fast_graph =
+                        prepare_with_order_with_params(&input_graph, &self.node_ordering, &params)
+                            .expect("node ordering should prepare graph");
+                    calc = fast_paths::create_calculator(&fast_graph);
+                } else {
+                    break;
                 }
             }
-            input_graph.freeze();
-
-            fast_graph = prepare_with_order_with_params(&input_graph, &self.node_ordering, &params)
-                .expect("node ordering should prepare graph");
-            calc = fast_paths::create_calculator(&fast_graph);
         }
 
-        // NOTE: final result must not have any terminals or duplicates.
+        // Remove duplicates (omit pair terminals)
         let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
-        // let mut seen = IntSet::default();
+        ordered_removables.retain(|&i| seen.insert(i));
         ordered_removables
-            .into_iter()
-            .filter(|&idx| seen.insert(idx))
-            .collect()
     }
 }
 
@@ -164,8 +187,8 @@ mod tests {
             let s_idx = rng.random_range(0..num_nodes);
             let t_idx = rng.random_range(0..num_nodes);
 
-            let s_wp = idx_to_wp[&s_idx];
-            let t_wp = idx_to_wp[&t_idx];
+            let s_wp = idx_to_wp[s_idx];
+            let t_wp = idx_to_wp[t_idx];
 
             let router_path = router.query_wp(s_wp, t_wp);
             let dijkstra_path = ed.dijkstra_path(s_idx, t_idx);
@@ -173,11 +196,11 @@ mod tests {
             match (router_path, dijkstra_path) {
                 (Some(router_path), Some((_, dijkstra_path))) => {
                     let router_costs = ed.waypoint_to_weight_many(&router_path);
-                    let router_cost: usize = router_costs.iter().sum();
+                    let router_cost: u32 = router_costs.iter().sum();
 
                     let dijkstra_wp_path = ed.index_to_waypoint_many(&dijkstra_path);
                     let dijkstra_costs = ed.waypoint_to_weight_many(&dijkstra_wp_path);
-                    let dijkstra_cost: usize = dijkstra_costs.iter().sum();
+                    let dijkstra_cost: u32 = dijkstra_costs.iter().sum();
 
                     if router_cost != dijkstra_cost {
                         println!("--- COST MISMATCH {} → {} ---", s_wp, t_wp);
@@ -227,10 +250,7 @@ mod tests {
         let test_result_idx = test_router.greedy_shortest_shared_paths(&idx_pairs_vec);
 
         if !ed.all_have_paths(&test_result_idx, &idx_pairs_vec) {
-            let test_cost = ed
-                .index_to_weight_many(&test_result_idx)
-                .iter()
-                .sum::<usize>();
+            let test_cost: u32 = ed.index_to_weight_many(&test_result_idx).iter().sum();
             let test_result_wp = ed.index_to_waypoint_many(&test_result_idx);
 
             println!("*** test pair waypoints: {:?}", wp_pairs_vec);
@@ -264,10 +284,10 @@ mod tests {
         for (s, t) in test_pairs {
             let s_idx = ed.waypoint_to_index[&s];
             let t_idx = ed.waypoint_to_index[&t];
-            costs.push(ed.index_to_weight[&s_idx]);
-            costs.push(ed.index_to_weight[&t_idx]);
+            costs.push(ed.index_to_weight[s_idx]);
+            costs.push(ed.index_to_weight[t_idx]);
         }
-        let total_cost: usize = costs.iter().sum();
+        let total_cost: u32 = costs.iter().sum();
 
         assert_eq!(
             total_cost, 47,
