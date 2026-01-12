@@ -31,7 +31,6 @@ pub struct DialsBiDirHybridRouter {
     index_to_weight: Vec<u32>,
     index_to_in_neighbors: Vec<SmallVec<[usize; 4]>>,
     index_to_out_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>>,
-    index_to_in_neighbors_pos: Vec<IntMap<usize, usize>>,
     reduced_index_to_in_neighbors: Vec<SmallVec<[usize; 4]>>,
     reduced_index_to_out_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>>,
     reduced_index_to_in_neighbors_pos: Vec<IntMap<usize, usize>>,
@@ -57,7 +56,6 @@ impl DialsBiDirHybridRouter {
         // done on the full graph and the batch query is done on the reduced graph.
         let index_to_in_neighbors = ed.index_to_in_neighbors.clone();
         let index_to_out_neighbors_weighted = ed.index_to_out_neighbors_weighted.clone();
-        let index_to_in_neighbors_pos = ed.index_to_in_neighbors_pos.clone();
         let reduced_index_to_in_neighbors = ed.reduced_index_to_in_neighbors.clone();
         let reduced_index_to_out_neighbors_weighted =
             ed.reduced_index_to_out_neighbors_weighted.clone();
@@ -67,20 +65,11 @@ impl DialsBiDirHybridRouter {
 
         let num_nodes = ed.num_nodes;
 
-        // TODO: Remove this testing bit
-        // Emit the number of nodes at degree 2
-        println!(
-            "Number of ref_graph edges: {} reduced_ref_graph edges: {}",
-            ed.ref_graph.edge_count(),
-            ed.reduced_ref_graph.edge_count()
-        );
-
         DialsBiDirHybridRouter {
             exploration_data: ed,
             index_to_weight,
             index_to_in_neighbors,
             index_to_out_neighbors_weighted,
-            index_to_in_neighbors_pos,
             reduced_index_to_in_neighbors,
             reduced_index_to_out_neighbors_weighted,
             reduced_index_to_in_neighbors_pos,
@@ -99,7 +88,13 @@ impl DialsBiDirHybridRouter {
     /// NOTE: Retains original order.
     ///
     /// If transformed source == target then the pair is omitted.
-    fn transform_pairs_to_reduced_pairs(&self, pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    fn transform_pairs_to_reduced_pairs(
+        &self,
+        pairs: &[(usize, usize)],
+    ) -> (Vec<(usize, usize)>, Vec<usize>) {
+        // We need to track any single hop pairs that are removed leaf nodes
+        // for addition to the ordered_removables.
+        let mut sibling_parents = Vec::new();
         let mut transformed_pairs: Vec<(usize, usize)> = Vec::new();
         let leaf_to_parent = &self.exploration_data.leaf_index_to_parent_index;
         for (orig_s, orig_t) in pairs {
@@ -107,9 +102,11 @@ impl DialsBiDirHybridRouter {
             let trans_t = leaf_to_parent.get(orig_t).copied().unwrap_or(*orig_t);
             if trans_s != trans_t {
                 transformed_pairs.push((trans_s, trans_t));
+            } else if orig_s != orig_t {
+                sibling_parents.push(trans_s);
             }
         }
-        transformed_pairs
+        (transformed_pairs, sibling_parents)
     }
 
     /// Returns the path from `start_wp` to `goal_wp` using Bi-directional Dial's algorithm.
@@ -372,8 +369,9 @@ impl DialsBiDirHybridRouter {
         pairs.sort_by_key(|&(s, t)| (t, s));
 
         // Pair reduction...
-        // NOTE: We need to mainting the original pairs for the deduplication step before returning.
-        let working_pairs = self.transform_pairs_to_reduced_pairs(&pairs);
+        // NOTE: We need to maintain the original pairs for the deduplication step before returning.
+        let (working_pairs, removables) = self.transform_pairs_to_reduced_pairs(&pairs);
+        ordered_removables.extend(removables);
 
         let inbound_neighbors = self.reduced_index_to_in_neighbors.clone();
         let out_nbr_pos_maps = self.reduced_index_to_in_neighbors_pos.clone();
@@ -514,6 +512,96 @@ mod tests {
             tests_processed += 1;
 
             let router_path = router.query_wp(s_wp, t_wp);
+            let dijkstra_path = ed.dijkstra_path(s_idx, t_idx, Some(false));
+
+            match (router_path, dijkstra_path) {
+                (Some(router_path), Some((_, dijkstra_path))) => {
+                    let router_costs = ed.waypoint_to_weight_many(&router_path);
+                    let router_cost: u32 = router_costs.iter().sum();
+
+                    let dijkstra_wp_path = ed.index_to_waypoint_many(&dijkstra_path);
+                    let dijkstra_costs = ed.waypoint_to_weight_many(&dijkstra_wp_path);
+                    let dijkstra_cost: u32 = dijkstra_costs.iter().sum();
+
+                    if router_cost != dijkstra_cost {
+                        println!("\n[test pair #: {i}] Testing {} → {}", s_wp, t_wp);
+                        println!("--- COST MISMATCH {} → {} ---", s_wp, t_wp);
+
+                        println!("Router path: {:?}", router_path);
+                        println!("Router per-node costs: {:?}", router_costs);
+                        println!("Router total cost: {}", router_cost);
+
+                        println!("Dijkstra path: {:?}", dijkstra_wp_path);
+                        println!("Dijkstra per-node costs: {:?}", dijkstra_costs);
+                        println!("Dijkstra total cost: {}", dijkstra_cost);
+                    }
+
+                    let gap = router_cost.abs_diff(dijkstra_cost);
+                    passed_test &= gap == 0;
+                    if gap != 0 {
+                        println!(
+                            "Cost mismatch for {} → {} (actual: {}, expected: {})",
+                            s_wp, t_wp, router_cost, dijkstra_cost
+                        );
+                        total_failures += 1;
+                        if gap > 1 {
+                            gap_greater_than_1_count += 1;
+                        }
+                    }
+                }
+                (None, None) => unreachable!("Neither found a path for {} → {}", s_wp, t_wp),
+                (Some(_), None) => unreachable!(
+                    "Router found path, Dijkstra did not for {} → {}",
+                    s_wp, t_wp
+                ),
+                (None, Some(_)) => unreachable!(
+                    "Dijkstra found path, Router did not for {} → {}",
+                    s_wp, t_wp
+                ),
+            }
+        }
+
+        if !passed_test {
+            println!("total failures: {} of {}", total_failures, tests_processed);
+            println!("gap greater than 1 count: {}", gap_greater_than_1_count);
+        }
+        assert!(passed_test);
+    }
+
+    #[test]
+    fn test_pair_shortest_paths_gssp() {
+        let mut ed = ExplorationData::load_from_json(None);
+
+        let mut router = DialsBiDirHybridRouter::new(None);
+
+        let mut passed_test = true;
+        let mut tests_processed = 0;
+        let mut total_failures = 0;
+        let mut gap_greater_than_1_count = 0;
+
+        let num_tests = 2_000;
+        let wp_pairs_vec = ed.generate_wp_pairs_seeded(num_tests, false, None);
+
+        for (i, &(s_wp, t_wp)) in wp_pairs_vec.iter().enumerate() {
+            let s_idx = ed.waypoint_to_index[&s_wp];
+            let t_idx = ed.waypoint_to_index[&t_wp];
+
+            // Test isolatation
+            // if i != 221 {
+            //     continue;
+            // }
+            tests_processed += 1;
+
+            let mut router_idx_path = router.greedy_shortest_shared_paths(&vec![(s_idx, t_idx)]);
+            if !ed.all_have_paths(&router_idx_path, &vec![(s_idx, t_idx)]) {
+                println!("router_idx_path: {router_idx_path:?}");
+            }
+            router_idx_path.reverse();
+            let mut router_path = vec![s_wp];
+            router_path.extend(ed.index_to_waypoint_many(&router_idx_path));
+            router_path.push(t_wp);
+            let router_path = Some(router_path);
+
             let dijkstra_path = ed.dijkstra_path(s_idx, t_idx, Some(false));
 
             match (router_path, dijkstra_path) {

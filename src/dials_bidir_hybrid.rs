@@ -611,6 +611,96 @@ mod tests {
     }
 
     #[test]
+    fn test_pair_shortest_paths_gssp() {
+        let mut ed = ExplorationData::load_from_json(None);
+
+        let mut router = DialsBiDirHybridRouter::new(None);
+
+        let mut passed_test = true;
+        let mut tests_processed = 0;
+        let mut total_failures = 0;
+        let mut gap_greater_than_1_count = 0;
+
+        let num_tests = 2_000;
+        let wp_pairs_vec = ed.generate_wp_pairs_seeded(num_tests, false, None);
+
+        for (i, &(s_wp, t_wp)) in wp_pairs_vec.iter().enumerate() {
+            let s_idx = ed.waypoint_to_index[&s_wp];
+            let t_idx = ed.waypoint_to_index[&t_wp];
+
+            // Test isolatation
+            // if i != 221 {
+            //     continue;
+            // }
+            tests_processed += 1;
+
+            let mut router_idx_path = router.greedy_shortest_shared_paths(&vec![(s_idx, t_idx)]);
+            if !ed.all_have_paths(&router_idx_path, &vec![(s_idx, t_idx)]) {
+                println!("router_idx_path: {router_idx_path:?}");
+            }
+            router_idx_path.reverse();
+            let mut router_path = vec![s_wp];
+            router_path.extend(ed.index_to_waypoint_many(&router_idx_path));
+            router_path.push(t_wp);
+            let router_path = Some(router_path);
+
+            let dijkstra_path = ed.dijkstra_path(s_idx, t_idx, Some(false));
+
+            match (router_path, dijkstra_path) {
+                (Some(router_path), Some((_, dijkstra_path))) => {
+                    let router_costs = ed.waypoint_to_weight_many(&router_path);
+                    let router_cost: u32 = router_costs.iter().sum();
+
+                    let dijkstra_wp_path = ed.index_to_waypoint_many(&dijkstra_path);
+                    let dijkstra_costs = ed.waypoint_to_weight_many(&dijkstra_wp_path);
+                    let dijkstra_cost: u32 = dijkstra_costs.iter().sum();
+
+                    if router_cost != dijkstra_cost {
+                        println!("\n[test pair #: {i}] Testing {} → {}", s_wp, t_wp);
+                        println!("--- COST MISMATCH {} → {} ---", s_wp, t_wp);
+
+                        println!("Router path: {:?}", router_path);
+                        println!("Router per-node costs: {:?}", router_costs);
+                        println!("Router total cost: {}", router_cost);
+
+                        println!("Dijkstra path: {:?}", dijkstra_wp_path);
+                        println!("Dijkstra per-node costs: {:?}", dijkstra_costs);
+                        println!("Dijkstra total cost: {}", dijkstra_cost);
+                    }
+
+                    let gap = router_cost.abs_diff(dijkstra_cost);
+                    passed_test &= gap == 0;
+                    if gap != 0 {
+                        println!(
+                            "Cost mismatch for {} → {} (actual: {}, expected: {})",
+                            s_wp, t_wp, router_cost, dijkstra_cost
+                        );
+                        total_failures += 1;
+                        if gap > 1 {
+                            gap_greater_than_1_count += 1;
+                        }
+                    }
+                }
+                (None, None) => unreachable!("Neither found a path for {} → {}", s_wp, t_wp),
+                (Some(_), None) => unreachable!(
+                    "Router found path, Dijkstra did not for {} → {}",
+                    s_wp, t_wp
+                ),
+                (None, Some(_)) => unreachable!(
+                    "Dijkstra found path, Router did not for {} → {}",
+                    s_wp, t_wp
+                ),
+            }
+        }
+
+        if !passed_test {
+            println!("total failures: {} of {}", total_failures, tests_processed);
+            println!("gap greater than 1 count: {}", gap_greater_than_1_count);
+        }
+        assert!(passed_test);
+    }
+
+    #[test]
     fn test_pairs_are_connected() {
         let ed = ExplorationData::load_from_json(None);
 

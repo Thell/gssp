@@ -381,9 +381,10 @@ impl ExplorationData {
             out_neighbors.sort_by_key(|&i| index_to_weight[i]);
 
             // [(neighbor_index, neighbor_weight), ...]
+            let current_node_weight = index_to_weight[node_idx.index()];
             let in_neighbors_weighted: SmallVec<[(usize, u32); 4]> = in_neighbors
                 .iter()
-                .map(|&i| (i, index_to_weight[i] as u32))
+                .map(|&i| (i, current_node_weight as u32))
                 .collect();
             let out_neighbors_weighted: SmallVec<[(usize, u32); 4]> = out_neighbors
                 .iter()
@@ -481,6 +482,7 @@ impl ExplorationData {
         let calc = fast_paths::create_calculator(&fast_graph);
 
         // ---- Reduced Reference Graph ----
+
         // We essentially redo everything we did above but on the reduced reference graph...
         // NOTE: All leaf nodes of ref_graph are removed and a mapping is created from the leaf
         //       node to its parent node.
@@ -490,11 +492,10 @@ impl ExplorationData {
         let mut leaf_index_to_parent_index =
             IntMap::with_capacity_and_hasher(num_nodes - 1, BuildNoHashHasher::default());
         for node in ref_graph.node_indices() {
-            if ref_graph
+            let nbr_count = ref_graph
                 .neighbors_directed(node, Direction::Incoming)
-                .count()
-                == 1
-            {
+                .count();
+            if nbr_count == 1 {
                 let parent = ref_graph
                     .neighbors_directed(node, Direction::Incoming)
                     .next()
@@ -564,9 +565,10 @@ impl ExplorationData {
             out_neighbors.sort_by_key(|&i| index_to_weight[i]);
 
             // [(neighbor_index, neighbor_weight), ...]
+            let current_node_weight = index_to_weight[node_idx.index()];
             let in_neighbors_weighted: SmallVec<[(usize, u32); 4]> = in_neighbors
                 .iter()
-                .map(|&i| (i, index_to_weight[i] as u32))
+                .map(|&i| (i, current_node_weight as u32))
                 .collect();
             let out_neighbors_weighted: SmallVec<[(usize, u32); 4]> = out_neighbors
                 .iter()
