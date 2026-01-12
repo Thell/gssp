@@ -41,10 +41,6 @@ name = "bench_dials_hybrid_reduced"
 harness = false
 
 [[bench]]
-name = "bench_dials_hybrid_contracted"
-harness = false
-
-[[bench]]
 name = "bench_dials_bidir_nodeweighted"
 harness = false
 

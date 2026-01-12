@@ -11,7 +11,6 @@ use exploration_cch::fast_path::FastPathsRouter;
 use exploration_cch::routing_kit::RoutingKitRouter;
 
 use exploration_cch::dials_bidir_hybrid::DialsBiDirHybridRouter;
-use exploration_cch::dials_hybrid_contracted::DialsBiDirHybridRouter as DialsBiDirHybridRouterContracted;
 use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter as DialsBiDirHybridRouterReduced;
 
 use exploration_cch::new_common::ExplorationData as NewExplorationData;
@@ -32,7 +31,6 @@ fn test_approximation_costs_seeded() {
     // let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
     let mut dials_bidir_hybrid_router = DialsBiDirHybridRouter::new(None);
     let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
-    let mut dials_hybrid_contracted_router = DialsBiDirHybridRouterContracted::new(None);
     // let mut dials_bidir_nodeweighted_router = DialsBiDirNodeWeightedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
@@ -44,7 +42,6 @@ fn test_approximation_costs_seeded() {
         "dials_bidir_directed_dst",
         "dials_bidir_hybrid",
         "dials_hybrid_reduced",
-        "dials_hybrid_contracted",
         "dials_bidir_nodeweighted",
         "dijkstra",
         "fastpaths",
@@ -73,8 +70,6 @@ fn test_approximation_costs_seeded() {
             dials_bidir_hybrid_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dials_hybrid_reduced_result =
             dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_hybrid_contracted_result =
-            dials_hybrid_contracted_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         // let dials_bidir_nodeweighted_result =
         //     dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs_vec);
@@ -89,8 +84,6 @@ fn test_approximation_costs_seeded() {
             new_ed.all_have_paths(&dials_bidir_hybrid_result, &idx_pairs_vec);
         let dials_hybrid_reduced_is_connected =
             new_ed.all_have_paths(&dials_hybrid_reduced_result, &idx_pairs_vec);
-        let dials_hybrid_contracted_is_connected =
-            new_ed.all_have_paths(&dials_hybrid_contracted_result, &idx_pairs_vec);
         // let dials_bidir_nodeweighted_is_connected =
         //     ed.all_have_paths(&dials_bidir_nodeweighted_result, &idx_pairs_vec);
         let dijkstra_is_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs_vec);
@@ -102,7 +95,6 @@ fn test_approximation_costs_seeded() {
             // && dials_bidir_directed_dst_is_connected
             && dials_bidir_hybrid_is_connected
             && dials_hybrid_reduced_is_connected
-            && dials_hybrid_contracted_is_connected
             // && dials_bidir_nodeweighted_is_connected
             && dijkstra_is_connected
             && fastpaths_is_connected
@@ -124,9 +116,6 @@ fn test_approximation_costs_seeded() {
         }
         if !dials_hybrid_reduced_is_connected {
             println!("*** dials_hybrid not connected");
-        }
-        if !dials_hybrid_contracted_is_connected {
-            println!("*** dials_hybrid_contracted not connected");
         }
         // if !dials_bidir_nodeweighted_is_connected {
         //     println!("*** dials_nw_bidir_pd not connected");
@@ -174,10 +163,6 @@ fn test_approximation_costs_seeded() {
             .index_to_weight_many(&dials_hybrid_reduced_result)
             .iter()
             .sum::<u32>() as usize;
-        let dials_hybrid_contracted_cost = new_ed
-            .index_to_weight_many(&dials_hybrid_contracted_result)
-            .iter()
-            .sum::<u32>() as usize;
 
         rank_results
             .entry("dijkstra".to_string())
@@ -213,11 +198,6 @@ fn test_approximation_costs_seeded() {
             .entry("dials_hybrid_reduced".to_string())
             .and_modify(|v| v.push(dials_hybrid_reduced_cost))
             .or_insert(vec![dials_hybrid_reduced_cost]);
-
-        rank_results
-            .entry("dials_hybrid_contracted".to_string())
-            .and_modify(|v| v.push(dials_hybrid_contracted_cost))
-            .or_insert(vec![dials_hybrid_contracted_cost]);
     }
 
     println!("rank_results:");
