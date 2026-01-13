@@ -33,10 +33,6 @@ fixedbitset = "0.5.7"
 hashbrown = "0.16.1"
 
 [[bench]]
-name = "bench_dials_bidir_hybrid"
-harness = false
-
-[[bench]]
 name = "bench_dials_hybrid_reduced"
 harness = false
 
@@ -49,25 +45,9 @@ name = "bench_dials_hybrid_reduced_dst_chrono"
 harness = false
 
 [[bench]]
-name = "bench_dials_bidir_nodeweighted"
-harness = false
-
-[[bench]]
-name = "bench_dials_bidir_directed"
-harness = false
-
-[[bench]]
-name = "bench_dials_bidir_directed_dst"
-harness = false
-
-[[bench]]
 name = "bench_dijkstra"
 harness = false
 
 [[bench]]
 name = "bench_fastpaths"
-harness = false
-
-[[bench]]
-name = "bench_routingkit"
 harness = false

@@ -3,14 +3,9 @@
 use std::collections::HashMap;
 
 use exploration_cch::common::ExplorationData;
-use exploration_cch::dials_bidir_directed::DialsBiDirDirectedRouter;
-use exploration_cch::dials_bidir_directed_dst::DialsBiDirDirectedDSTRouter;
-use exploration_cch::dials_bidir_nodeweighted::DialsBiDirNodeWeightedRouter;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
-use exploration_cch::routing_kit::RoutingKitRouter;
 
-use exploration_cch::dials_bidir_hybrid::DialsBiDirHybridRouter;
 use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter as DialsBiDirHybridRouterReduced;
 
 use exploration_cch::new_common::ExplorationData as NewExplorationData;
@@ -27,11 +22,7 @@ fn test_approximation_costs_seeded() {
     let ed = ExplorationData::load_from_json(None);
     let mut new_ed = NewExplorationData::load_from_json(None);
 
-    // let mut dials_bidir_directed_router = DialsBiDirDirectedRouter::new(None);
-    // let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
-    let mut dials_bidir_hybrid_router = DialsBiDirHybridRouter::new(None);
     let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
-    // let mut dials_bidir_nodeweighted_router = DialsBiDirNodeWeightedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
     // let mut routingkit_router = RoutingKitRouter::new(None);
@@ -62,103 +53,45 @@ fn test_approximation_costs_seeded() {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        // let dials_bidir_directed_result =
-        //     dials_bidir_directed_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        // let dials_bidir_directed_dst_result =
-        //     dials_bidir_directed_dst_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_bidir_hybrid_result =
-            dials_bidir_hybrid_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dials_hybrid_reduced_result =
             dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        // let dials_bidir_nodeweighted_result =
-        //     dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        // let routingkit_result = routingkit_router.greedy_shortest_shared_paths(&idx_pairs_vec);
 
-        // let dials_bidir_directed_is_connected =
-        //     ed.all_have_paths(&dials_bidir_directed_result, &idx_pairs_vec);
-        // let dials_bidir_directed_dst_is_connected =
-        //     ed.all_have_paths(&dials_bidir_directed_dst_result, &idx_pairs_vec);
-        let dials_bidir_hybrid_is_connected =
-            new_ed.all_have_paths(&dials_bidir_hybrid_result, &idx_pairs_vec);
         let dials_hybrid_reduced_is_connected =
             new_ed.all_have_paths(&dials_hybrid_reduced_result, &idx_pairs_vec);
-        // let dials_bidir_nodeweighted_is_connected =
-        //     ed.all_have_paths(&dials_bidir_nodeweighted_result, &idx_pairs_vec);
         let dijkstra_is_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs_vec);
         let fastpaths_is_connected = ed.all_have_paths(&fastpaths_result, &idx_pairs_vec);
-        // let routingkit_is_connected = ed.all_have_paths(&routingkit_result, &idx_pairs_vec);
 
         let all_connected = true
-            // && dials_bidir_directed_is_connected
-            // && dials_bidir_directed_dst_is_connected
-            && dials_bidir_hybrid_is_connected
             && dials_hybrid_reduced_is_connected
-            // && dials_bidir_nodeweighted_is_connected
             && dijkstra_is_connected
             && fastpaths_is_connected
-            // && routingkit_is_connected
             && true;
         if !all_connected {
             any_failures = true;
             println!("*** Failure using pairs: {pairs:?}");
         }
 
-        // if !dials_bidir_directed_is_connected {
-        //     println!("*** dials_bidir_directed not connected");
-        // }
-        // if !dials_bidir_directed_dst_is_connected {
-        //     println!("*** dials_bidir_directed_dst not connected");
-        // }
-        if !dials_bidir_hybrid_is_connected {
-            println!("*** dials_bidir_hybrid not connected");
-        }
         if !dials_hybrid_reduced_is_connected {
             println!("*** dials_hybrid not connected");
         }
-        // if !dials_bidir_nodeweighted_is_connected {
-        //     println!("*** dials_nw_bidir_pd not connected");
-        // }
         if !dijkstra_is_connected {
             println!("*** dijkstra not connected");
         }
         if !fastpaths_is_connected {
             println!("*** fp not connected");
         }
-        // if !routingkit_is_connected {
-        //     println!("*** rk not connected");
-        // }
 
         let dijkstra_cost = ed
             .index_to_weight_many(&dijkstra_result)
             .iter()
             .sum::<usize>();
-        // let dials_bidir_directed_cost = ed
-        //     .index_to_weight_many(&dials_bidir_directed_result)
-        //     .iter()
-        //     .sum::<usize>();
-        // let dials_bidir_directed_dst_cost = ed
-        //     .index_to_weight_many(&dials_bidir_directed_dst_result)
-        //     .iter()
-        //     .sum::<usize>();
-        // let dials_nw_bidir_pd_cost = ed
-        //     .index_to_weight_many(&dials_bidir_nodeweighted_result)
-        //     .iter()
-        //     .sum::<usize>();
         let fp_cost = ed
             .index_to_weight_many(&fastpaths_result)
             .iter()
             .sum::<usize>();
-        // let rk_cost = ed
-        //     .index_to_weight_many(&routingkit_result)
-        //     .iter()
-        //     .sum::<usize>();
 
-        let dials_bidir_hybrid_cost = new_ed
-            .index_to_weight_many(&dials_bidir_hybrid_result)
-            .iter()
-            .sum::<u32>() as usize;
         let dials_hybrid_reduced_cost = new_ed
             .index_to_weight_many(&dials_hybrid_reduced_result)
             .iter()
@@ -168,31 +101,10 @@ fn test_approximation_costs_seeded() {
             .entry("dijkstra".to_string())
             .and_modify(|v| v.push(dijkstra_cost))
             .or_insert(vec![dijkstra_cost]);
-        // rank_results
-        //     .entry("dials_bidir_directed".to_string())
-        //     .and_modify(|v| v.push(dials_bidir_directed_cost))
-        //     .or_insert(vec![dials_bidir_directed_cost]);
-        // rank_results
-        //     .entry("dials_bidir_directed_dst".to_string())
-        //     .and_modify(|v| v.push(dials_bidir_directed_dst_cost))
-        //     .or_insert(vec![dials_bidir_directed_dst_cost]);
-        // rank_results
-        //     .entry("dials_bidir_nodeweighted".to_string())
-        //     .and_modify(|v| v.push(dials_nw_bidir_pd_cost))
-        //     .or_insert(vec![dials_nw_bidir_pd_cost]);
         rank_results
             .entry("fast_paths".to_string())
             .and_modify(|v| v.push(fp_cost))
             .or_insert(vec![fp_cost]);
-        // rank_results
-        //     .entry("routing_kit".to_string())
-        //     .and_modify(|v| v.push(rk_cost))
-        //     .or_insert(vec![rk_cost]);
-
-        rank_results
-            .entry("dials_bidir_hybrid".to_string())
-            .and_modify(|v| v.push(dials_bidir_hybrid_cost))
-            .or_insert(vec![dials_bidir_hybrid_cost]);
 
         rank_results
             .entry("dials_hybrid_reduced".to_string())
@@ -216,15 +128,9 @@ fn test_approximation_costs_seeded() {
 /// As such this is more of an analysis tool than a test
 fn test_approximations_costs_random() {
     let ed = ExplorationData::load_from_json(None);
-    let new_ed = NewExplorationData::load_from_json(None);
 
-    let mut dials_bidir_directed_router = DialsBiDirDirectedRouter::new(None);
-    let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
-    let mut dials_bidir_hybrid_router = DialsBiDirHybridRouter::new(None);
-    let mut dials_bidir_nodeweighted_router = DialsBiDirNodeWeightedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
-    let mut routingkit_router = RoutingKitRouter::new(None);
 
     let mut rank_results = HashMap::with_capacity(5);
     for str in [
@@ -252,125 +158,42 @@ fn test_approximations_costs_random() {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let dials_bidir_directed_result =
-            dials_bidir_directed_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_bidir_directed_dst_result =
-            dials_bidir_directed_dst_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_bidir_hybrid_result =
-            dials_bidir_hybrid_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let dials_bidir_nodeweighted_result =
-            dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs_vec);
-        let routingkit_result = routingkit_router.greedy_shortest_shared_paths(&idx_pairs_vec);
 
-        let dials_bidir_directed_is_connected =
-            ed.all_have_paths(&dials_bidir_directed_result, &idx_pairs_vec);
-        let dials_bidir_directed_dst_is_connected =
-            ed.all_have_paths(&dials_bidir_directed_dst_result, &idx_pairs_vec);
-        let dials_bidir_hybrid_is_connected =
-            new_ed.all_have_paths(&dials_bidir_hybrid_result, &idx_pairs_vec);
-        let dials_bidir_nodeweighted_is_connected =
-            ed.all_have_paths(&dials_bidir_nodeweighted_result, &idx_pairs_vec);
         let dijkstra_is_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs_vec);
         let fastpaths_is_connected = ed.all_have_paths(&fastpaths_result, &idx_pairs_vec);
-        let routingkit_is_connected = ed.all_have_paths(&routingkit_result, &idx_pairs_vec);
 
-        let all_connected = true
-            && dials_bidir_directed_is_connected
-            && dials_bidir_directed_dst_is_connected
-            && dials_bidir_hybrid_is_connected
-            && dials_bidir_nodeweighted_is_connected
-            && dijkstra_is_connected
-            && fastpaths_is_connected
-            && routingkit_is_connected
-            && true;
+        let all_connected = true && dijkstra_is_connected && fastpaths_is_connected && true;
         if !all_connected {
             any_failures = true;
             println!("*** Failure using pairs: {pairs:?}");
         }
 
-        if !dials_bidir_directed_is_connected {
-            println!("*** dials_bidir_directed not connected");
-        }
-        if !dials_bidir_directed_dst_is_connected {
-            println!("*** dials_bidir_directed_dst not connected");
-        }
-        if !dials_bidir_hybrid_is_connected {
-            println!("*** dials_bidir_hybrid not connected");
-        }
-        if !dials_bidir_nodeweighted_is_connected {
-            println!("*** dials_nw_bidir_pd not connected");
-        }
         if !dijkstra_is_connected {
             println!("*** dijkstra not connected");
         }
         if !fastpaths_is_connected {
             println!("*** fp not connected");
         }
-        if !routingkit_is_connected {
-            println!("*** rk not connected");
-        }
 
         let dijkstra_cost = ed
             .index_to_weight_many(&dijkstra_result)
-            .iter()
-            .sum::<usize>();
-        let dials_bidir_directed_cost = ed
-            .index_to_weight_many(&dials_bidir_directed_result)
-            .iter()
-            .sum::<usize>();
-        let dials_bidir_directed_dst_cost = ed
-            .index_to_weight_many(&dials_bidir_directed_dst_result)
-            .iter()
-            .sum::<usize>();
-        let dials_nw_bidir_pd_cost = ed
-            .index_to_weight_many(&dials_bidir_nodeweighted_result)
             .iter()
             .sum::<usize>();
         let fp_cost = ed
             .index_to_weight_many(&fastpaths_result)
             .iter()
             .sum::<usize>();
-        let rk_cost = ed
-            .index_to_weight_many(&routingkit_result)
-            .iter()
-            .sum::<usize>();
-
-        let dials_bidir_hybrid_cost = new_ed
-            .index_to_weight_many(&dials_bidir_hybrid_result)
-            .iter()
-            .sum::<u32>() as usize;
 
         rank_results
             .entry("dijkstra".to_string())
             .and_modify(|v| v.push(dijkstra_cost))
             .or_insert(vec![dijkstra_cost]);
         rank_results
-            .entry("dials_bidir_directed".to_string())
-            .and_modify(|v| v.push(dials_bidir_directed_cost))
-            .or_insert(vec![dials_bidir_directed_cost]);
-        rank_results
-            .entry("dials_bidir_directed_dst".to_string())
-            .and_modify(|v| v.push(dials_bidir_directed_dst_cost))
-            .or_insert(vec![dials_bidir_directed_dst_cost]);
-        rank_results
-            .entry("dials_bidir_nodeweighted".to_string())
-            .and_modify(|v| v.push(dials_nw_bidir_pd_cost))
-            .or_insert(vec![dials_nw_bidir_pd_cost]);
-        rank_results
             .entry("fast_paths".to_string())
             .and_modify(|v| v.push(fp_cost))
             .or_insert(vec![fp_cost]);
-        rank_results
-            .entry("routing_kit".to_string())
-            .and_modify(|v| v.push(rk_cost))
-            .or_insert(vec![rk_cost]);
-
-        rank_results
-            .entry("dials_bidir_hybrid".to_string())
-            .and_modify(|v| v.push(dials_bidir_hybrid_cost))
-            .or_insert(vec![dials_bidir_hybrid_cost]);
     }
 
     println!("rank_results:");

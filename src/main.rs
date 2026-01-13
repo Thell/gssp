@@ -4,7 +4,7 @@ use rust_loguru::handler::console::ConsoleHandler;
 use rust_loguru::{LogLevel, Logger, info, init};
 use std::sync::Arc;
 
-use exploration_cch::dials_bidir_hybrid::DialsBiDirHybridRouter;
+use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about)]
