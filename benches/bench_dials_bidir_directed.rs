@@ -6,7 +6,7 @@ use exploration_cch::{common::ExplorationData, dials_bidir_directed::DialsBiDirD
 
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 11] = [5, 10, 50, 75, 100, 125, 150, 175, 200, 250, 300];
 
-#[divan::bench(name = "query_100_random_pairs", sample_count = 2_000)]
+#[divan::bench(name = "query_100_random_pairs", sample_count = 1_000)]
 fn bench_query(bencher: divan::Bencher) {
     let ed = ExplorationData::load_from_json(None);
     let mut router = DialsBiDirDirectedRouter::new(None);
@@ -35,7 +35,7 @@ fn bench_query(bencher: divan::Bencher) {
 #[divan::bench(
     args = TEST_ARGS_FOR_PAIR_COUNTS,
     name = "greedy_shared_shortest_paths",
-    sample_count = 2_000
+    sample_count = 1_000
 )]
 fn bench_greedy_shared_paths(bencher: divan::Bencher, pair_count: usize) {
     let mut router = DialsBiDirDirectedRouter::new(None);

@@ -1,22 +1,22 @@
 // dijkstra.rs
 
-use fixedbitset::FixedBitSet;
-use nohash_hasher::IntSet;
-use petgraph::graph::NodeIndex;
-use petgraph::stable_graph::StableDiGraph;
+use std::hash::Hash;
+use std::{cmp::Reverse, collections::BinaryHeap};
 
-use crate::{new_common::PDBatchGenerator, scored::MinScored};
+use fixedbitset::FixedBitSet;
 use hashbrown::hash_map::{
     Entry::{Occupied, Vacant},
     HashMap,
 };
+use nohash_hasher::IntSet;
 use petgraph::algo::Measure;
+use petgraph::graph::NodeIndex;
 use petgraph::prelude::*;
+use petgraph::stable_graph::StableDiGraph;
 use petgraph::visit::{IntoEdgesDirected, VisitMap, Visitable};
-use std::hash::Hash;
-use std::{cmp::Reverse, collections::BinaryHeap};
 
-use crate::new_common::{ExplorationData, canonicalize_pairs};
+use crate::new_common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
+use crate::scored::MinScored;
 
 pub struct DijkstraRouter {
     pub exploration_data: ExplorationData,
@@ -219,14 +219,18 @@ impl DijkstraRouter {
                 .iter()
                 .map(|(s, t)| (NodeIndex::new(*s), NodeIndex::new(*t)))
                 .collect::<Vec<_>>();
+            let mut use_cutoff = true;
+            let expected_ones_count = batch.len() + used_pairs.count_ones(..);
 
             loop {
                 let mut initial_cutoff = usize::MAX;
-                while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
-                    if !used_pairs.contains(idx) {
-                        initial_cutoff = w as usize;
-                        cutoffs_heap.push(Reverse((w, idx)));
-                        break;
+                if use_cutoff {
+                    while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
+                        if !used_pairs.contains(idx) {
+                            initial_cutoff = w as usize;
+                            cutoffs_heap.push(Reverse((w, idx)));
+                            break;
+                        }
                     }
                 }
 
@@ -235,8 +239,8 @@ impl DijkstraRouter {
                 let mut best_weight = initial_cutoff;
 
                 for (i, &(s, t)) in active_pairs.iter().enumerate() {
-                    // if let Some(w) = self.bidirectional_dijkstra(&graph, s, t, Some(best_weight)) {
-                    if let Some(w) = self.bidirectional_dials(&graph, s, t, Some(best_weight)) {
+                    // if let Some(w) = self.bidirectional_dials(&graph, s, t, Some(best_weight)) {
+                    if let Some(w) = self.bidirectional_dijkstra(&graph, s, t, Some(best_weight)) {
                         if w < best_weight {
                             best_index = i;
                             best_pair = Some((s, t));
@@ -255,6 +259,8 @@ impl DijkstraRouter {
                 }
 
                 if let Some(pair) = best_pair {
+                    // println!("  found shortest path of weight: {}", best_weight);
+
                     active_pairs.swap_remove(best_index);
                     used_pairs.insert(best_index);
                     let orig_pair = (pair.0.index(), pair.1.index());
@@ -281,6 +287,12 @@ impl DijkstraRouter {
                         in_edges.iter().for_each(|&e| graph[e] = 0);
                     }
                 } else {
+                    let cutoff_failed = used_pairs.count_ones(..) != expected_ones_count;
+                    if use_cutoff && cutoff_failed {
+                        // println!("gssp: disabling cutoff...");
+                        use_cutoff = false;
+                        continue;
+                    }
                     break;
                 }
             }

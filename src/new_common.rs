@@ -460,7 +460,8 @@ impl ExplorationData {
         // NOTE: fast_paths does not allow zero weight edges.
         // Scaling by a weight factor >= max(w(i)) * ∑w(i) allows a nominal weight of 1 to be
         // the reduced 'zero weight' edge cost ensuring the results are correct.
-        let weight_factor = ref_graph.edge_weights().sum::<usize>() * max_weight as usize;
+        // let weight_factor = ref_graph.edge_weights().sum::<usize>() * max_weight as usize;
+        let weight_factor = 10_000;
         debug_assert!(weight_factor > 0);
         debug_assert!(weight_factor * (num_nodes - 1) <= u32::MAX as usize);
 
@@ -981,10 +982,19 @@ impl ExplorationData {
         use_reduced: Option<bool>,
     ) -> BinaryHeap<Reverse<(u32, usize)>> {
         let mut cutoffs_heap = BinaryHeap::new();
+        let weight_factor = 10_000u32; // or self.weight_factor if stored
+
         for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_weight = self.query_idx_distance(s, t, use_reduced);
-            cutoffs_heap.push(Reverse((fp_weight, i)));
+            let fp_dist = self.query_idx_distance(s, t, use_reduced);
+
+            // Decode FastPaths mixed-radix distance:
+            // fp_dist = true_weight * weight_factor + hop_count
+            let true_weight = fp_dist / weight_factor;
+
+            // Store the true weight as the cutoff
+            cutoffs_heap.push(Reverse((true_weight, i)));
         }
+
         cutoffs_heap
     }
 

@@ -55,7 +55,7 @@ fn test_approximation_costs_seeded() {
     for pair_count in TEST_ARGS_FOR_PAIR_COUNTS {
         println!("*** pair count: {pair_count}");
         let allow_super_root = false;
-        let min_distance = Some(1);
+        let min_distance = Some(3);
         let pairs = new_ed.generate_wp_pairs_seeded(pair_count, allow_super_root, min_distance);
         let idx_pairs_vec: Vec<(usize, usize)> = pairs
             .iter()

@@ -418,14 +418,20 @@ impl DialsBiDirHybridRouter {
             .generate_pair_batches(&working_pairs, 50)
         {
             let mut active_pairs = batch.to_vec();
+            let mut use_cutoff = true;
+            let expected_ones_count = batch.len() + used_pairs.count_ones(..);
 
             loop {
+                // Extract tightest remaining cutoff from heap (skipping used pairs)
+                // This serves as the starting weight upper bound for the current batch.
                 let mut initial_cutoff = u32::MAX;
-                while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
-                    if !used_pairs.contains(idx) {
-                        initial_cutoff = w as u32;
-                        cutoffs_heap.push(Reverse((w, idx)));
-                        break;
+                if use_cutoff {
+                    while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
+                        if !used_pairs.contains(idx) {
+                            initial_cutoff = w as u32;
+                            cutoffs_heap.push(Reverse((w, idx)));
+                            break;
+                        }
                     }
                 }
 
@@ -495,6 +501,12 @@ impl DialsBiDirHybridRouter {
                         u = v;
                     }
                 } else {
+                    let cutoff_failed = used_pairs.count_ones(..) != expected_ones_count;
+                    if use_cutoff && cutoff_failed {
+                        // println!("gssp: disabling cutoff...");
+                        use_cutoff = false;
+                        continue;
+                    }
                     break;
                 }
             }

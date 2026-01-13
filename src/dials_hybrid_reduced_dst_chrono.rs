@@ -18,15 +18,12 @@
 ///
 use std::cmp::Reverse;
 
-use crate::{
-    dstree::DSTree,
-    new_common::{PDBatchGenerator, canonicalize_pairs},
-};
-
-use super::new_common::ExplorationData;
 use fixedbitset::FixedBitSet;
 use nohash_hasher::{IntMap, IntSet};
 use smallvec::SmallVec;
+
+use crate::dstree::DSTree;
+use crate::new_common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
 
 pub struct DialsBiDirHybridRouter {
     pub exploration_data: ExplorationData,
@@ -418,14 +415,20 @@ impl DialsBiDirHybridRouter {
             .generate_pair_batches(&working_pairs, 50)
         {
             let mut active_pairs = batch.to_vec();
+            let mut use_cutoff = true;
+            let expected_ones_count = batch.len() + used_pairs.count_ones(..);
 
             loop {
+                // Extract tightest remaining cutoff from heap (skipping used pairs)
+                // This serves as the starting weight upper bound for the current batch.
                 let mut initial_cutoff = u32::MAX;
-                while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
-                    if !used_pairs.contains(idx) {
-                        initial_cutoff = w as u32;
-                        cutoffs_heap.push(Reverse((w, idx)));
-                        break;
+                if use_cutoff {
+                    while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
+                        if !used_pairs.contains(idx) {
+                            initial_cutoff = w as u32;
+                            cutoffs_heap.push(Reverse((w, idx)));
+                            break;
+                        }
                     }
                 }
 
@@ -495,6 +498,12 @@ impl DialsBiDirHybridRouter {
                         u = v;
                     }
                 } else {
+                    let cutoff_failed = used_pairs.count_ones(..) != expected_ones_count;
+                    if use_cutoff && cutoff_failed {
+                        // println!("gssp: disabling cutoff...");
+                        use_cutoff = false;
+                        continue;
+                    }
                     break;
                 }
             }

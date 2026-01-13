@@ -7,7 +7,7 @@ use routingkit_cch::{CCHMetric, CCHQuery};
 
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 11] = [5, 10, 50, 75, 100, 125, 150, 175, 200, 250, 300];
 
-#[divan::bench(name = "query_100_random_pairs", sample_count = 2_000)]
+#[divan::bench(name = "query_100_random_pairs", sample_count = 1_000)]
 fn bench_query(bencher: divan::Bencher) {
     let ed = ExplorationData::load_from_json(None);
 
