@@ -439,9 +439,7 @@ impl DSTree {
     }
 
     pub fn active_node_indices(&mut self) -> Vec<usize> {
-        (0..self.n)
-            .filter(|&i| !self.is_isolated(i, Some(true)))
-            .collect()
+        (0..self.n).filter(|&i| !self.is_isolated(i)).collect()
     }
 
     pub fn isolate_node(&mut self, v: usize) {
@@ -465,16 +463,8 @@ impl DSTree {
         }
     }
 
-    pub fn is_isolated(&mut self, v: usize, flush: Option<bool>) -> bool {
-        if v >= self.n {
-            return false;
-        }
-
-        if flush.unwrap_or(true) {
-            self.nodes[v].flush();
-        }
-
-        self.nodes[v].neighbors.is_empty()
+    pub fn is_isolated(&mut self, v: usize) -> bool {
+        self.nodes[v].insert_edge_buf.is_empty()
     }
 
     pub fn degree(&mut self, v: usize) -> i32 {
@@ -511,7 +501,7 @@ impl DSTree {
 
         from_indices
             .into_iter()
-            .filter(|&neighbor| !self.is_isolated(neighbor, flush))
+            .filter(|&neighbor| !self.is_isolated(neighbor))
             .collect()
     }
 
@@ -551,6 +541,80 @@ impl DSTree {
             }
         }
         self.nodes[u].root as usize
+    }
+
+    pub fn chronological_nodes(&self) -> Vec<usize> {
+        let n = self.n;
+
+        // Temporary DSU
+        let mut parent: Vec<usize> = (0..n).collect();
+        let mut rank: Vec<u8> = vec![0; n];
+
+        fn find(parent: &mut [usize], x: usize) -> usize {
+            if parent[x] != x {
+                parent[x] = find(parent, parent[x]);
+            }
+            parent[x]
+        }
+
+        fn union(parent: &mut [usize], rank: &mut [u8], a: usize, b: usize) {
+            let mut ra = find(parent, a);
+            let mut rb = find(parent, b);
+            if ra == rb {
+                return;
+            }
+            if rank[ra] < rank[rb] {
+                std::mem::swap(&mut ra, &mut rb);
+            }
+            parent[rb] = ra;
+            if rank[ra] == rank[rb] {
+                rank[ra] += 1;
+            }
+        }
+
+        // 1. Build DSU from insert_edge_buf edges
+        for u in 0..n {
+            for &(v, _) in &self.nodes[u].insert_edge_buf {
+                let v = v as usize;
+                if v < n && v != u {
+                    union(&mut parent, &mut rank, u, v);
+                }
+            }
+        }
+
+        // 2. Group nodes by component
+        use std::collections::HashMap;
+        let mut comps: HashMap<usize, Vec<usize>> = HashMap::new();
+        for v in 0..n {
+            if self.nodes[v].insert_edge_buf.is_empty() {
+                continue;
+            }
+            let r = find(&mut parent, v);
+            comps.entry(r).or_default().push(v);
+        }
+
+        // 3. Sort each component by earliest insertion timestamp
+        let mut output = Vec::new();
+        for (_root, nodes) in comps {
+            let mut entries: Vec<(usize, usize)> = nodes
+                .into_iter()
+                .map(|v| {
+                    let earliest = self.nodes[v]
+                        .insert_edge_buf
+                        .iter()
+                        .map(|&(_, stamp)| stamp)
+                        .min()
+                        .unwrap_or(0);
+                    (v, earliest)
+                })
+                .collect();
+
+            entries.sort_by_key(|&(_, ts)| ts);
+
+            output.extend(entries.into_iter().map(|(v, _)| v));
+        }
+
+        output
     }
 }
 

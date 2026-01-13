@@ -16,6 +16,10 @@ use exploration_cch::fast_path::FastPathsRouter;
 use exploration_cch::routing_kit::RoutingKitRouter;
 
 use exploration_cch::dials_bidir_hybrid::DialsBiDirHybridRouter;
+use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter as DialsBiDirHybridRouterReduced;
+use exploration_cch::dials_hybrid_reduced_dst_active::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedActive;
+use exploration_cch::dials_hybrid_reduced_dst_chrono::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedChrono;
+
 use exploration_cch::new_common::ExplorationData as NewExplorationData;
 
 fn run_test<F>(label: &str, gen_pairs: F)
@@ -28,6 +32,9 @@ where
     let mut dials_bidir_directed_router = DialsBiDirDirectedRouter::new(None);
     let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
     let mut dials_bidir_hybrid_router = DialsBiDirHybridRouter::new(None);
+    let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
+    let mut dials_hybrid_reduced_active_router = DialsBiDirHybridRouterReducedActive::new(None);
+    let mut dials_hybrid_reduced_chrono_router = DialsBiDirHybridRouterReducedChrono::new(None);
     let mut dials_bidir_nodeweighted_router = DialsBiDirNodeWeightedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
@@ -38,6 +45,9 @@ where
         "dials_bidir_directed",
         "dials_bidir_directed_dst",
         "dials_bidir_hybrid",
+        "dials_hybrid_reduced",
+        "dials_hybrid_reduced_active",
+        "dials_hybrid_reduced_chrono",
         "dials_bidir_nodeweighted",
         "dijkstra",
         "fastpaths",
@@ -60,18 +70,24 @@ where
         let r1 = dials_bidir_directed_router.greedy_shortest_shared_paths(&idx_pairs);
         let r2 = dials_bidir_directed_dst_router.greedy_shortest_shared_paths(&idx_pairs);
         let r3 = dials_bidir_hybrid_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r4 = dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r7 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r8 = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r9 = routingkit_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r4 = dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r5 = dials_hybrid_reduced_active_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r6 = dials_hybrid_reduced_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r7 = dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r8 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r9 = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r10 = routingkit_router.greedy_shortest_shared_paths(&idx_pairs);
 
         let c1 = ed.all_have_paths(&r1, &idx_pairs);
         let c2 = ed.all_have_paths(&r2, &idx_pairs);
         let c3 = new_ed.all_have_paths(&r3, &idx_pairs);
-        let c4 = ed.all_have_paths(&r4, &idx_pairs);
+        let c4 = new_ed.all_have_paths(&r4, &idx_pairs);
+        let c5 = new_ed.all_have_paths(&r5, &idx_pairs);
+        let c6 = new_ed.all_have_paths(&r6, &idx_pairs);
         let c7 = ed.all_have_paths(&r7, &idx_pairs);
         let c8 = ed.all_have_paths(&r8, &idx_pairs);
         let c9 = ed.all_have_paths(&r9, &idx_pairs);
+        let c10 = ed.all_have_paths(&r10, &idx_pairs);
 
         let mut all_connected = true;
 
@@ -87,10 +103,13 @@ where
         check!(c1, "dials_bidir_directed");
         check!(c2, "dials_bidir_directed_dst");
         check!(c3, "dials_bidir_hybrid");
-        check!(c4, "dials_bidir_nodeweighted");
-        check!(c7, "dijkstra");
-        check!(c8, "fastpaths");
-        check!(c9, "routingkit");
+        check!(c4, "dials_hybrid_reduced");
+        check!(c5, "dials_hybrid_reduced_active");
+        check!(c6, "dials_hybrid_reduced_chrono");
+        check!(c7, "dials_bidir_nodeweighted");
+        check!(c8, "dijkstra");
+        check!(c9, "fastpaths");
+        check!(c10, "routingkit");
 
         if !all_connected {
             any_failures = true;
@@ -116,21 +135,33 @@ where
             .unwrap()
             .push(new_ed.index_to_weight_many(&r3).iter().sum::<u32>() as usize);
         rank_results
-            .get_mut("dials_bidir_nodeweighted")
+            .get_mut("dials_hybrid_reduced")
             .unwrap()
-            .push(cost!(ed, r4));
+            .push(new_ed.index_to_weight_many(&r4).iter().sum::<u32>() as usize);
         rank_results
-            .get_mut("dijkstra")
+            .get_mut("dials_hybrid_reduced_active")
+            .unwrap()
+            .push(new_ed.index_to_weight_many(&r5).iter().sum::<u32>() as usize);
+        rank_results
+            .get_mut("dials_hybrid_reduced_chrono")
+            .unwrap()
+            .push(new_ed.index_to_weight_many(&r6).iter().sum::<u32>() as usize);
+        rank_results
+            .get_mut("dials_bidir_nodeweighted")
             .unwrap()
             .push(cost!(ed, r7));
         rank_results
-            .get_mut("fastpaths")
+            .get_mut("dijkstra")
             .unwrap()
             .push(cost!(ed, r8));
         rank_results
-            .get_mut("routingkit")
+            .get_mut("fastpaths")
             .unwrap()
             .push(cost!(ed, r9));
+        rank_results
+            .get_mut("routingkit")
+            .unwrap()
+            .push(cost!(ed, r10));
     }
 
     println!("=== {label} ===");
@@ -152,6 +183,9 @@ where
     let mut dials_bidir_directed_router = DialsBiDirDirectedRouter::new(None);
     let mut dials_bidir_directed_dst_router = DialsBiDirDirectedDSTRouter::new(None);
     let mut dials_bidir_hybrid_router = DialsBiDirHybridRouter::new(None);
+    let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
+    let mut dials_hybrid_reduced_active_router = DialsBiDirHybridRouterReducedActive::new(None);
+    let mut dials_hybrid_reduced_chrono_router = DialsBiDirHybridRouterReducedChrono::new(None);
     let mut dials_bidir_nodeweighted_router = DialsBiDirNodeWeightedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
@@ -162,6 +196,9 @@ where
         "dials_bidir_directed",
         "dials_bidir_directed_dst",
         "dials_bidir_hybrid",
+        "dials_hybrid_reduced",
+        "dials_hybrid_reduced_active",
+        "dials_hybrid_reduced_chrono",
         "dials_bidir_nodeweighted",
         "dijkstra",
         "fastpaths",
@@ -184,18 +221,24 @@ where
         let r1 = dials_bidir_directed_router.greedy_shortest_shared_paths(&idx_pairs);
         let r2 = dials_bidir_directed_dst_router.greedy_shortest_shared_paths(&idx_pairs);
         let r3 = dials_bidir_hybrid_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r4 = dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r7 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r8 = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r9 = routingkit_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r4 = dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r5 = dials_hybrid_reduced_active_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r6 = dials_hybrid_reduced_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r7 = dials_bidir_nodeweighted_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r8 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r9 = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r10 = routingkit_router.greedy_shortest_shared_paths(&idx_pairs);
 
         let c1 = ed.all_have_paths(&r1, &idx_pairs);
         let c2 = ed.all_have_paths(&r2, &idx_pairs);
         let c3 = new_ed.all_have_paths(&r3, &idx_pairs);
-        let c4 = ed.all_have_paths(&r4, &idx_pairs);
+        let c4 = new_ed.all_have_paths(&r4, &idx_pairs);
+        let c5 = new_ed.all_have_paths(&r5, &idx_pairs);
+        let c6 = new_ed.all_have_paths(&r6, &idx_pairs);
         let c7 = ed.all_have_paths(&r7, &idx_pairs);
         let c8 = ed.all_have_paths(&r8, &idx_pairs);
         let c9 = ed.all_have_paths(&r9, &idx_pairs);
+        let c10 = ed.all_have_paths(&r10, &idx_pairs);
 
         let mut all_connected = true;
 
@@ -211,10 +254,13 @@ where
         check!(c1, "dials_bidir_directed");
         check!(c2, "dials_bidir_directed_dst");
         check!(c3, "dials_bidir_hybrid");
-        check!(c4, "dials_bidir_nodeweighted");
-        check!(c7, "dijkstra");
-        check!(c8, "fastpaths");
-        check!(c9, "routingkit");
+        check!(c4, "dials_hybrid_reduced");
+        check!(c5, "dials_hybrid_reduced_active");
+        check!(c6, "dials_hybrid_reduced_chrono");
+        check!(c7, "dials_bidir_nodeweighted");
+        check!(c8, "dijkstra");
+        check!(c9, "fastpaths");
+        check!(c10, "routingkit");
 
         if !all_connected {
             any_failures = true;
@@ -240,21 +286,33 @@ where
             .unwrap()
             .push(new_ed.index_to_weight_many(&r3).iter().sum::<u32>() as usize);
         rank_results
-            .get_mut("dials_bidir_nodeweighted")
+            .get_mut("dials_hybrid_reduced")
             .unwrap()
-            .push(cost!(ed, r4));
+            .push(new_ed.index_to_weight_many(&r4).iter().sum::<u32>() as usize);
         rank_results
-            .get_mut("dijkstra")
+            .get_mut("dials_hybrid_reduced_active")
+            .unwrap()
+            .push(new_ed.index_to_weight_many(&r5).iter().sum::<u32>() as usize);
+        rank_results
+            .get_mut("dials_hybrid_reduced_chrono")
+            .unwrap()
+            .push(new_ed.index_to_weight_many(&r6).iter().sum::<u32>() as usize);
+        rank_results
+            .get_mut("dials_bidir_nodeweighted")
             .unwrap()
             .push(cost!(ed, r7));
         rank_results
-            .get_mut("fastpaths")
+            .get_mut("dijkstra")
             .unwrap()
             .push(cost!(ed, r8));
         rank_results
-            .get_mut("routingkit")
+            .get_mut("fastpaths")
             .unwrap()
             .push(cost!(ed, r9));
+        rank_results
+            .get_mut("routingkit")
+            .unwrap()
+            .push(cost!(ed, r10));
     }
 
     println!("=== {label} ===");
