@@ -501,6 +501,7 @@ impl DialsBiDirHybridRouter {
                     &best_forward_data,
                     &best_reverse_data,
                 );
+                ordered_removables.extend(&path);
 
                 // Zero-weight augmentation to encourage shared paths.
                 // Path nodes are settled (incoming edges are free) and intermediates are connected.
@@ -520,7 +521,6 @@ impl DialsBiDirHybridRouter {
         }
 
         let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
-        ordered_removables.extend(self.dstree.active_node_indices());
         ordered_removables.retain(|&i| seen.insert(i));
         ordered_removables
     }
