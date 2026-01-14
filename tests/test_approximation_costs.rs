@@ -7,7 +7,7 @@ use exploration_cch::fast_path::FastPathsRouter;
 
 use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter as DialsBiDirHybridRouterReduced;
 
-use exploration_cch::new_common::ExplorationData;
+use exploration_cch::common::ExplorationData;
 
 // NOTE: Keep this around for historical comparison
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 8] = [5, 10, 50, 75, 100, 125, 150, 175];

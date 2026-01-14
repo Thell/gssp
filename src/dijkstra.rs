@@ -16,7 +16,7 @@ use petgraph::prelude::*;
 use petgraph::stable_graph::StableDiGraph;
 use petgraph::visit::{IntoEdgesDirected, VisitMap, Visitable};
 
-use crate::new_common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
+use crate::common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
 use crate::scored::MinScored; // for petgraph
 
 pub struct DijkstraRouter {

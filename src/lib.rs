@@ -1,4 +1,4 @@
-pub mod new_common;
+pub mod common;
 
 pub mod dstree;
 

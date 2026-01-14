@@ -2,8 +2,8 @@ fn main() {
     divan::main();
 }
 
+use exploration_cch::common::ExplorationData;
 use exploration_cch::fast_path::FastPathsRouter;
-use exploration_cch::new_common::ExplorationData;
 
 const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 11] = [5, 10, 50, 75, 100, 125, 150, 175, 200, 250, 300];
 

@@ -6,7 +6,7 @@ use fast_paths::{
 };
 use nohash_hasher::IntSet;
 
-use crate::new_common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
+use crate::common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
 
 #[allow(unused)]
 pub struct FastPathsRouter {

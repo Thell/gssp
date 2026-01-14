@@ -14,7 +14,7 @@ use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter as DialsBiDirH
 use exploration_cch::dials_hybrid_reduced_dst_active::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedActive;
 use exploration_cch::dials_hybrid_reduced_dst_chrono::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedChrono;
 
-use exploration_cch::new_common::ExplorationData;
+use exploration_cch::common::ExplorationData;
 
 fn run_test<F>(label: &str, gen_pairs: F)
 where

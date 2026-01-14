@@ -21,8 +21,8 @@ use fixedbitset::FixedBitSet;
 use nohash_hasher::{IntMap, IntSet};
 use smallvec::SmallVec;
 
+use crate::common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
 use crate::dstree::DSTree;
-use crate::new_common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
 
 pub struct DialsBiDirHybridRouter {
     pub exploration_data: ExplorationData,
