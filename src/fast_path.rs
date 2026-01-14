@@ -103,7 +103,7 @@ impl FastPathsRouter {
                 .expect("node ordering should prepare graph");
         let mut calc = fast_paths::create_calculator(&fast_graph);
 
-        for batch in self.batch_generator.generate_pair_batches(&pairs, 50) {
+        for batch in self.batch_generator.generate_pair_batches(&pairs, 20) {
             let mut active_pairs = batch.to_vec();
 
             loop {

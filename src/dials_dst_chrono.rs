@@ -1,4 +1,4 @@
-// dials_hybrid_reduced_dst_chrono.rs
+// dials_dst_chrono.rs
 
 /// Implementation of Bi-directional Dial's algorithm.
 ///

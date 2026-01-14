@@ -215,7 +215,7 @@ impl DijkstraRouter {
         let mut best_meet_from = NodeIndex::end();
         let mut best_meet_to = NodeIndex::end();
 
-        for batch in self.batch_generator.generate_pair_batches(&pairs, 50) {
+        for batch in self.batch_generator.generate_pair_batches(&pairs, 20) {
             let mut active_pairs = batch
                 .iter()
                 .map(|(s, t)| (NodeIndex::new(*s), NodeIndex::new(*t)))

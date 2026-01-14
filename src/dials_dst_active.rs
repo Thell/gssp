@@ -1,4 +1,4 @@
-// dials_hybrid_reduced_dst_active.rs
+// dials_dst_active.rs
 
 /// Implementation of Bi-directional Dial's algorithm.
 ///
@@ -356,6 +356,7 @@ impl DialsRouter {
 
         let inbound_neighbors = self.reduced_index_to_in_neighbors.clone();
         let out_nbr_pos_maps = self.reduced_index_to_in_neighbors_pos.clone();
+
         // zero-weight augmentation occurs in these two data structures
         let mut outbound_neighbors_weighted = self.reduced_index_to_out_neighbors_weighted.clone();
         let mut weights = self.index_to_weight.clone();
@@ -460,7 +461,6 @@ impl DialsRouter {
                 if best_index == usize::MAX {
                     let cutoff_failed = used_pairs.count_ones(..) != expected_ones_count;
                     if use_cutoff && cutoff_failed {
-                        // println!("gssp: disabling cutoff...");
                         use_cutoff = false;
                         continue;
                     }
