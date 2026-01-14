@@ -821,7 +821,7 @@ impl ExplorationData {
             seen.insert((s, t));
 
             // NOTE: pair generation should always mimic external data input from the full graph.
-            if self.query_idx_distance(s, t, Some(false)) >= min_cost {
+            if self.query_fp_distance(s, t, Some(false)) >= min_cost {
                 retained_pairs.push((s, t));
             }
         }
@@ -972,7 +972,7 @@ impl ExplorationData {
     ///       edges which are set to a nominal value of 1.
     ///
     /// NOTE: mut reference required because fastgraph's calc_path is a mutable method.
-    pub fn query_idx_distance(
+    pub fn query_fp_distance(
         &mut self,
         start_idx: usize,
         goal_idx: usize,
@@ -998,6 +998,32 @@ impl ExplorationData {
         }
     }
 
+    /// Returns the distance between two nodes in the reference graph
+    ///
+    /// Decodes FastPaths integer distance as:
+    /// fp_dist = true_weight * weight_factor + hop_count
+    /// => true_weight = fp_dist / weight_factor;
+    ///
+    /// SAFETY: **The path length of ref_graph and reduced_ref_graph will not match
+    ///         for any pair containing a leaf node! All other pairs should match.**
+    ///
+    /// NOTE: This is a fast path finder using fastpaths and the fast graph which
+    ///       uses the same nodes as the reference graph but the edge weights are
+    ///       augmented to be * 10_000 the original weight, except for zero cost
+    ///       edges which are set to a nominal value of 1.
+    ///
+    /// NOTE: mut reference required because fastgraph's calc_path is a mutable method.
+    pub fn query_fp_ref_graph_distance(
+        &mut self,
+        start_idx: usize,
+        goal_idx: usize,
+        use_reduced: Option<bool>,
+    ) -> u32 {
+        let fp_dist = self.query_fp_distance(start_idx, goal_idx, use_reduced);
+        let weight_factor = 10_000u32; // or self.weight_factor if stored
+        fp_dist / weight_factor
+    }
+
     /// Generate a cutoff heap (priority queue) for the given pairs.
     ///
     /// Uses fastpath to find the distance between each pair.
@@ -1009,17 +1035,10 @@ impl ExplorationData {
         use_reduced: Option<bool>,
     ) -> BinaryHeap<Reverse<(u32, usize)>> {
         let mut cutoffs_heap = BinaryHeap::new();
-        let weight_factor = 10_000u32; // or self.weight_factor if stored
 
         for (i, &(s, t)) in pairs.iter().enumerate() {
-            let fp_dist = self.query_idx_distance(s, t, use_reduced);
-
-            // Decode FastPaths mixed-radix distance:
-            // fp_dist = true_weight * weight_factor + hop_count
-            let true_weight = fp_dist / weight_factor;
-
-            // Store the true weight as the cutoff
-            cutoffs_heap.push(Reverse((true_weight, i)));
+            let weight = self.query_fp_ref_graph_distance(s, t, use_reduced);
+            cutoffs_heap.push(Reverse((weight, i)));
         }
 
         cutoffs_heap
@@ -1053,7 +1072,7 @@ impl ExplorationData {
         wp_pairs: &mut [(usize, usize)],
         use_reduced: Option<bool>,
     ) {
-        wp_pairs.sort_by_key(|(s, t)| self.query_idx_distance(*s, *t, use_reduced));
+        wp_pairs.sort_by_key(|(s, t)| self.query_fp_distance(*s, *t, use_reduced));
     }
 }
 

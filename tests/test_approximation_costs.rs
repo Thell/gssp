@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use exploration_cch::dials_path_ordered::DialsRouter as DialsPathOrdered;
+use exploration_cch::dials_dst_active::DialsRouter as DialsActiveRouter;
+use exploration_cch::dials_dst_chrono::DialsRouter as DialsChronoRouter;
+use exploration_cch::dials_path_ordered::DialsRouter as DialsPathOrderedRouter;
+use exploration_cch::dials_sorted::DialsRouter as DialsSortedRouter;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
 
@@ -19,14 +22,14 @@ const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 8] = [5, 10, 50, 75, 100, 125, 150, 175
 fn test_approximation_costs_seeded() {
     let mut new_ed = ExplorationData::load_from_json(None);
 
-    let mut dials_hybrid_reduced_router = DialsPathOrdered::new(None);
+    let mut dials_active_router = DialsActiveRouter::new(None);
+    let mut dials_chrono_router = DialsChronoRouter::new(None);
+    let mut dials_path_ordered_router = DialsPathOrderedRouter::new(None);
+    let mut dials_sorted_router = DialsSortedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
 
-    let mut rank_results = HashMap::with_capacity(5);
-    for str in ["dials_path_ordered", "dijkstra", "fastpaths"] {
-        rank_results.insert(str.to_string(), Vec::new());
-    }
+    let mut rank_results: HashMap<String, Vec<u32>> = HashMap::with_capacity(5);
 
     let mut any_failures = false;
     for pair_count in TEST_ARGS_FOR_PAIR_COUNTS {
@@ -44,18 +47,27 @@ fn test_approximation_costs_seeded() {
             })
             .collect();
 
-        let dials_hybrid_reduced_result =
-            dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs_vec);
+        let dials_active_result = dials_active_router.greedy_shortest_shared_paths(&idx_pairs_vec);
+        let dials_chrono_result = dials_chrono_router.greedy_shortest_shared_paths(&idx_pairs_vec);
+        let dials_path_ordered_result =
+            dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs_vec);
+        let dials_sorted_result = dials_sorted_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs_vec);
         let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs_vec);
 
-        let dials_hybrid_reduced_is_connected =
-            new_ed.all_have_paths(&dials_hybrid_reduced_result, &idx_pairs_vec);
+        let dials_active_is_connected = new_ed.all_have_paths(&dials_active_result, &idx_pairs_vec);
+        let dials_chrono_is_connected = new_ed.all_have_paths(&dials_chrono_result, &idx_pairs_vec);
+        let dials_path_ordered_is_connected =
+            new_ed.all_have_paths(&dials_path_ordered_result, &idx_pairs_vec);
+        let dials_sorted_is_connected = new_ed.all_have_paths(&dials_sorted_result, &idx_pairs_vec);
         let dijkstra_is_connected = new_ed.all_have_paths(&dijkstra_result, &idx_pairs_vec);
         let fastpaths_is_connected = new_ed.all_have_paths(&fastpaths_result, &idx_pairs_vec);
 
         let all_connected = true
-            && dials_hybrid_reduced_is_connected
+            && dials_active_is_connected
+            && dials_chrono_is_connected
+            && dials_path_ordered_is_connected
+            && dials_sorted_is_connected
             && dijkstra_is_connected
             && fastpaths_is_connected
             && true;
@@ -64,8 +76,17 @@ fn test_approximation_costs_seeded() {
             println!("*** Failure using pairs: {pairs:?}");
         }
 
-        if !dials_hybrid_reduced_is_connected {
-            println!("*** dials_hybrid not connected");
+        if !dials_active_is_connected {
+            println!("*** dials_active not connected");
+        }
+        if !dials_chrono_is_connected {
+            println!("*** dials_chrono not connected");
+        }
+        if !dials_path_ordered_is_connected {
+            println!("*** dials_path_ordered not connected");
+        }
+        if !dials_sorted_is_connected {
+            println!("*** dials_sorted not connected");
         }
         if !dijkstra_is_connected {
             println!("*** dijkstra not connected");
@@ -74,6 +95,22 @@ fn test_approximation_costs_seeded() {
             println!("*** fp not connected");
         }
 
+        let dials_active_cost = new_ed
+            .index_to_weight_many(&dials_active_result)
+            .iter()
+            .sum::<u32>();
+        let dials_chrono_cost = new_ed
+            .index_to_weight_many(&dials_chrono_result)
+            .iter()
+            .sum::<u32>();
+        let dials_path_ordered_cost = new_ed
+            .index_to_weight_many(&dials_path_ordered_result)
+            .iter()
+            .sum::<u32>();
+        let dials_sorted_cost = new_ed
+            .index_to_weight_many(&dials_sorted_result)
+            .iter()
+            .sum::<u32>();
         let dijkstra_cost = new_ed
             .index_to_weight_many(&dijkstra_result)
             .iter()
@@ -83,11 +120,22 @@ fn test_approximation_costs_seeded() {
             .iter()
             .sum::<u32>();
 
-        let dials_hybrid_reduced_cost = new_ed
-            .index_to_weight_many(&dials_hybrid_reduced_result)
-            .iter()
-            .sum::<u32>();
-
+        rank_results
+            .entry("dials_active".to_string())
+            .and_modify(|v| v.push(dials_active_cost))
+            .or_insert(vec![dials_active_cost]);
+        rank_results
+            .entry("dials_chrono".to_string())
+            .and_modify(|v| v.push(dials_chrono_cost))
+            .or_insert(vec![dials_chrono_cost]);
+        rank_results
+            .entry("dials_path_ordered".to_string())
+            .and_modify(|v| v.push(dials_path_ordered_cost))
+            .or_insert(vec![dials_path_ordered_cost]);
+        rank_results
+            .entry("dials_sorted".to_string())
+            .and_modify(|v| v.push(dials_sorted_cost))
+            .or_insert(vec![dials_sorted_cost]);
         rank_results
             .entry("dijkstra".to_string())
             .and_modify(|v| v.push(dijkstra_cost))
@@ -96,11 +144,6 @@ fn test_approximation_costs_seeded() {
             .entry("fast_paths".to_string())
             .and_modify(|v| v.push(fp_cost))
             .or_insert(vec![fp_cost]);
-
-        rank_results
-            .entry("dials_hybrid_reduced".to_string())
-            .and_modify(|v| v.push(dials_hybrid_reduced_cost))
-            .or_insert(vec![dials_hybrid_reduced_cost]);
     }
 
     println!("rank_results:");

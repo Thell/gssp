@@ -36,11 +36,15 @@ name = "bench_dials_path_ordered"
 harness = false
 
 [[bench]]
-name = "bench_dials_hybrid_reduced_dst_active"
+name = "bench_dials_sorted"
 harness = false
 
 [[bench]]
-name = "bench_dials_hybrid_reduced_dst_chrono"
+name = "bench_dials_dst_active"
+harness = false
+
+[[bench]]
+name = "bench_dials_dst_chrono"
 harness = false
 
 [[bench]]

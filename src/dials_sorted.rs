@@ -1,4 +1,4 @@
-// dials_hybrid_reduced_dst_active.rs
+// dials_hybrid_reduced.rs
 
 /// Implementation of Bi-directional Dial's algorithm.
 ///
@@ -15,8 +15,6 @@
 /// * Batching via Primal-Dual algorithm
 /// * Contraction Hierarchy cutoff generation
 ///
-use std::cmp::Reverse;
-
 use fixedbitset::FixedBitSet;
 use nohash_hasher::{IntMap, IntSet};
 use smallvec::SmallVec;
@@ -24,7 +22,7 @@ use smallvec::SmallVec;
 use crate::common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
 use crate::dstree::DSTree;
 
-pub struct DialsBiDirHybridRouter {
+pub struct DialsRouter {
     pub exploration_data: ExplorationData,
 
     // reference graph
@@ -46,7 +44,7 @@ pub struct DialsBiDirHybridRouter {
     dials_touched_indices: FixedBitSet,
 }
 
-impl DialsBiDirHybridRouter {
+impl DialsRouter {
     pub fn new(path: Option<&str>) -> Self {
         let ed = ExplorationData::load_from_json(path);
 
@@ -69,7 +67,7 @@ impl DialsBiDirHybridRouter {
 
         let num_nodes = ed.num_nodes;
 
-        DialsBiDirHybridRouter {
+        DialsRouter {
             exploration_data: ed,
             index_to_weight,
             index_to_in_neighbors,
@@ -85,6 +83,33 @@ impl DialsBiDirHybridRouter {
             reverse_buckets: std::array::from_fn(|_| Vec::with_capacity(32)),
             dials_touched_indices: FixedBitSet::with_capacity(num_nodes),
         }
+    }
+
+    /// Transforms original ref_graph index pairs to reduced_ref_graph index pairs
+    /// by replacing all terminals in all pairs that are removed leaf nodes with their parent.
+    ///
+    /// NOTE: Retains original order.
+    ///
+    /// If transformed source == target then the pair is omitted.
+    fn transform_pairs_to_reduced_pairs(
+        &self,
+        pairs: &[(usize, usize)],
+    ) -> (Vec<(usize, usize)>, Vec<usize>) {
+        // We need to track any single hop pairs that are removed leaf nodes
+        // for addition to the ordered_removables.
+        let mut sibling_parents = Vec::new();
+        let mut transformed_pairs: Vec<(usize, usize)> = Vec::new();
+        let leaf_to_parent = &self.exploration_data.leaf_index_to_parent_index;
+        for (orig_s, orig_t) in pairs {
+            let trans_s = leaf_to_parent.get(orig_s).copied().unwrap_or(*orig_s);
+            let trans_t = leaf_to_parent.get(orig_t).copied().unwrap_or(*orig_t);
+            if trans_s != trans_t {
+                transformed_pairs.push((trans_s, trans_t));
+            } else if orig_s != orig_t {
+                sibling_parents.push(trans_s);
+            }
+        }
+        (transformed_pairs, sibling_parents)
     }
 
     /// Returns the path from `start_wp` to `goal_wp` using Bi-directional Dial's algorithm.
@@ -349,9 +374,7 @@ impl DialsBiDirHybridRouter {
 
         // Pair reduction...
         // NOTE: We need to maintain the original pairs for the deduplication step before returning.
-        let (working_pairs, removables) = self
-            .exploration_data
-            .transform_pairs_to_reduced_pairs(&pairs);
+        let (working_pairs, removables) = self.transform_pairs_to_reduced_pairs(&pairs);
         ordered_removables.extend(removables);
 
         let inbound_neighbors = self.reduced_index_to_in_neighbors.clone();
@@ -371,9 +394,6 @@ impl DialsBiDirHybridRouter {
             }
         });
 
-        let mut cutoffs_heap = self
-            .exploration_data
-            .generate_cutoff_heap(&working_pairs, Some(true));
         self.dstree.reset_all_edges();
         let mut used_pairs = FixedBitSet::with_capacity(working_pairs.len());
 
@@ -389,41 +409,31 @@ impl DialsBiDirHybridRouter {
             .map(|(i, &(s, t))| (i, (s, t)))
             .collect();
 
-        let batches = self.batch_generator.generate_pair_index_batches(
+        let mut batches = self.batch_generator.generate_pair_index_batches(
             &working_pairs,
             &pair_index_to_pair_key,
             20,
         );
 
-        for batch in batches {
-            let mut use_cutoff = true;
-            let expected_ones_count = batch.len() + used_pairs.count_ones(..);
+        for batch in batches.iter_mut() {
+            batch.sort_by_cached_key(|pair| {
+                let pair = &working_pairs[*pair];
+                self.exploration_data
+                    .query_fp_ref_graph_distance(pair.0, pair.1, Some(true))
+            });
 
             loop {
-                // Extract tightest remaining cutoff from heap (skipping used pairs)
-                // This serves as the starting weight upper bound for the current batch.
-                let mut initial_cutoff = u32::MAX;
-                if use_cutoff {
-                    while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
-                        if !used_pairs.contains(idx) {
-                            initial_cutoff = w as u32;
-                            cutoffs_heap.push(Reverse((w, idx)));
-                            break;
-                        }
-                    }
-                }
-
                 let mut best_index = usize::MAX;
-                let mut best_weight = initial_cutoff;
+                let mut best_weight = u32::MAX;
 
-                for &pair_index in &batch {
-                    if used_pairs.contains(pair_index) {
+                for pair_index in batch.iter() {
+                    if used_pairs.contains(*pair_index) {
                         continue;
                     }
 
                     let &(s, t) = &pair_index_to_pair_key[&pair_index];
 
-                    // // Capture pairs connected as a side-effect of connecting other pairs.
+                    // Capture pairs connected as a side-effect of connecting other pairs.
                     if t != super_root_index && self.dstree.query(s, t) {
                         if let Some(original_idx) = working_pairs.iter().position(|&p| p == (s, t))
                         {
@@ -441,7 +451,7 @@ impl DialsBiDirHybridRouter {
                         best_weight,
                     ) {
                         if w < best_weight {
-                            best_index = pair_index;
+                            best_index = *pair_index;
                             best_weight = w;
 
                             // SAFETY: Struct's predecessor arrays are scratch arrays so capture
@@ -458,14 +468,9 @@ impl DialsBiDirHybridRouter {
                 }
 
                 if best_index == usize::MAX {
-                    let cutoff_failed = used_pairs.count_ones(..) != expected_ones_count;
-                    if use_cutoff && cutoff_failed {
-                        // println!("gssp: disabling cutoff...");
-                        use_cutoff = false;
-                        continue;
-                    }
                     break;
                 }
+
                 used_pairs.insert(best_index);
 
                 let (s, t) = pair_index_to_pair_key[&best_index];
@@ -482,10 +487,12 @@ impl DialsBiDirHybridRouter {
                 let mut u = s;
                 for v in path {
                     weights[v] = 0;
+
                     let pos_map = &out_nbr_pos_maps[v];
                     for &n in inbound_neighbors[v].iter() {
                         outbound_neighbors_weighted[n][pos_map[&n]].1 = 0;
                     }
+
                     if v != super_root_index {
                         self.dstree.insert_edge(u, v);
                     }
@@ -509,7 +516,7 @@ mod tests {
     fn test_pair_shortest_paths() {
         let mut ed = ExplorationData::load_from_json(None);
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let mut passed_test = true;
         let mut tests_processed = 0;
@@ -590,7 +597,7 @@ mod tests {
     fn test_pair_shortest_paths_gssp() {
         let mut ed = ExplorationData::load_from_json(None);
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let mut passed_test = true;
         let mut tests_processed = 0;
@@ -680,7 +687,7 @@ mod tests {
     fn test_pairs_are_connected() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut test_router = DialsBiDirHybridRouter::new(None);
+        let mut test_router = DialsRouter::new(None);
 
         let wp_pairs_vec =
             test_router
@@ -715,7 +722,7 @@ mod tests {
     fn test_basic_greedy_shortest_shared_paths_correctness() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let test_pairs: Vec<(usize, usize)> =
             vec![(144, 26), (131, 1), (1688, 601), (1683, 302), (952, 301)];
@@ -761,7 +768,7 @@ mod tests {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
 
@@ -803,7 +810,7 @@ mod tests {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
 

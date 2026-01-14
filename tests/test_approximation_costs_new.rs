@@ -7,12 +7,12 @@
 
 use std::collections::HashMap;
 
+use exploration_cch::dials_dst_active::DialsRouter as DialsActiveRouter;
+use exploration_cch::dials_dst_chrono::DialsRouter as DialsChronoRouter;
+use exploration_cch::dials_path_ordered::DialsRouter as DialsPathOrderedRouter;
+use exploration_cch::dials_sorted::DialsRouter as DialsSortedRouter;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
-
-use exploration_cch::dials_hybrid_reduced_dst_active::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedActive;
-use exploration_cch::dials_hybrid_reduced_dst_chrono::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedChrono;
-use exploration_cch::dials_path_ordered::DialsRouter as DialsPathOrdered;
 
 use exploration_cch::common::ExplorationData;
 
@@ -20,19 +20,21 @@ fn run_test<F>(label: &str, gen_pairs: F)
 where
     F: Fn(&mut ExplorationData, usize) -> Vec<(usize, usize)>,
 {
-    let mut new_ed = ExplorationData::load_from_json(None);
+    let mut ed = ExplorationData::load_from_json(None);
 
-    let mut dials_path_ordered_router = DialsPathOrdered::new(None);
-    let mut dials_hybrid_reduced_active_router = DialsBiDirHybridRouterReducedActive::new(None);
-    let mut dials_hybrid_reduced_chrono_router = DialsBiDirHybridRouterReducedChrono::new(None);
+    let mut dials_active_router = DialsActiveRouter::new(None);
+    let mut dials_chrono_router = DialsChronoRouter::new(None);
+    let mut dials_path_ordered_router = DialsPathOrderedRouter::new(None);
+    let mut dials_sorted_router = DialsSortedRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
 
-    let mut rank_results = HashMap::new();
+    let mut rank_results: HashMap<String, Vec<u32>> = HashMap::new();
     for name in [
+        "dials_active",
+        "dials_chrono",
         "dials_path_ordered",
-        "dials_hybrid_reduced_active",
-        "dials_hybrid_reduced_chrono",
+        "dials_sorted",
         "dijkstra",
         "fastpaths",
     ] {
@@ -44,23 +46,27 @@ where
     for pair_count in (5usize..=300).step_by(5) {
         println!("*** pair count: {pair_count}");
 
-        let wp_pairs = gen_pairs(&mut new_ed, pair_count);
+        let wp_pairs = gen_pairs(&mut ed, pair_count);
         let idx_pairs: Vec<(usize, usize)> = wp_pairs
             .iter()
-            .map(|(a, b)| (new_ed.waypoint_to_index[a], new_ed.waypoint_to_index[b]))
+            .map(|(a, b)| (ed.waypoint_to_index[a], ed.waypoint_to_index[b]))
             .collect();
 
-        let r4 = dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r5 = dials_hybrid_reduced_active_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r6 = dials_hybrid_reduced_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r8 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r9 = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dials_active_result = dials_active_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dials_chrono_result = dials_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dials_path_ordered_result =
+            dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dials_sorted_result = dials_sorted_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
+        let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
 
-        let c4 = new_ed.all_have_paths(&r4, &idx_pairs);
-        let c5 = new_ed.all_have_paths(&r5, &idx_pairs);
-        let c6 = new_ed.all_have_paths(&r6, &idx_pairs);
-        let c8 = new_ed.all_have_paths(&r8, &idx_pairs);
-        let c9 = new_ed.all_have_paths(&r9, &idx_pairs);
+        let dials_active_connected = ed.all_have_paths(&dials_active_result, &idx_pairs);
+        let dials_chrono_connected = ed.all_have_paths(&dials_chrono_result, &idx_pairs);
+        let dials_path_ordered_connected =
+            ed.all_have_paths(&dials_path_ordered_result, &idx_pairs);
+        let dials_sorted_connected = ed.all_have_paths(&dials_sorted_result, &idx_pairs);
+        let djkstra_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs);
+        let fastpaths_connected = ed.all_have_paths(&fastpaths_result, &idx_pairs);
 
         let mut all_connected = true;
 
@@ -73,42 +79,51 @@ where
             }};
         }
 
-        check!(c4, "dials_hybrid_reduced");
-        check!(c5, "dials_hybrid_reduced_active");
-        check!(c6, "dials_hybrid_reduced_chrono");
-        check!(c8, "dijkstra");
-        check!(c9, "fastpaths");
+        check!(dials_active_connected, "dials_active");
+        check!(dials_chrono_connected, "dials_chrono");
+        check!(dials_path_ordered_connected, "dials_path_ordered");
+        check!(dials_sorted_connected, "dials_sorted");
+        check!(djkstra_connected, "dijkstra");
+        check!(fastpaths_connected, "fastpaths");
 
         if !all_connected {
             any_failures = true;
             println!("*** Failure using pairs: {wp_pairs:?}");
         }
 
+        fn sum_index_weights(ed: &ExplorationData, idxs: &[usize]) -> u32 {
+            ed.index_to_weight_many(idxs).iter().sum()
+        }
+
         rank_results
-            .get_mut("dials_hybrid_reduced")
+            .get_mut("dials_active")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r4).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &dials_active_result));
         rank_results
-            .get_mut("dials_hybrid_reduced_active")
+            .get_mut("dials_chrono")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r5).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &dials_chrono_result));
         rank_results
-            .get_mut("dials_hybrid_reduced_chrono")
+            .get_mut("dials_path_ordered")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r6).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &dials_path_ordered_result));
+        rank_results
+            .get_mut("dials_sorted")
+            .unwrap()
+            .push(sum_index_weights(&ed, &dials_sorted_result));
         rank_results
             .get_mut("dijkstra")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r8).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &dijkstra_result));
         rank_results
             .get_mut("fastpaths")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r9).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &fastpaths_result));
     }
 
     println!("=== {label} ===");
     for (name, costs) in rank_results {
-        let sum: usize = costs.iter().sum();
+        let sum: u32 = costs.iter().sum();
         println!("{name}: {:?} ({sum})", costs);
     }
 
@@ -119,19 +134,21 @@ fn run_test_super_root<F>(label: &str, gen_pairs: F)
 where
     F: Fn(&mut ExplorationData, usize) -> Vec<(usize, usize)>,
 {
-    let mut new_ed = ExplorationData::load_from_json(None);
+    let mut ed = ExplorationData::load_from_json(None);
 
-    let mut dials_path_ordered_router = DialsPathOrdered::new(None);
-    let mut dials_hybrid_reduced_active_router = DialsBiDirHybridRouterReducedActive::new(None);
-    let mut dials_hybrid_reduced_chrono_router = DialsBiDirHybridRouterReducedChrono::new(None);
+    let mut dials_path_ordered_router = DialsPathOrderedRouter::new(None);
+    let mut dials_sorted_router = DialsSortedRouter::new(None);
+    let mut dials_active_router = DialsActiveRouter::new(None);
+    let mut dials_chrono_router = DialsChronoRouter::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
 
-    let mut rank_results = HashMap::new();
+    let mut rank_results: HashMap<String, Vec<u32>> = HashMap::new();
     for name in [
+        "dials_active",
+        "dials_chrono",
         "dials_path_ordered",
-        "dials_hybrid_reduced_active",
-        "dials_hybrid_reduced_chrono",
+        "dials_sorted",
         "dijkstra",
         "fastpaths",
     ] {
@@ -143,23 +160,27 @@ where
     for pair_count in (5usize..300).step_by(5) {
         println!("*** pair count: {pair_count}");
 
-        let wp_pairs = gen_pairs(&mut new_ed, pair_count);
+        let wp_pairs = gen_pairs(&mut ed, pair_count);
         let idx_pairs: Vec<(usize, usize)> = wp_pairs
             .iter()
-            .map(|(a, b)| (new_ed.waypoint_to_index[a], new_ed.waypoint_to_index[b]))
+            .map(|(a, b)| (ed.waypoint_to_index[a], ed.waypoint_to_index[b]))
             .collect();
 
-        let r4 = dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r5 = dials_hybrid_reduced_active_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r6 = dials_hybrid_reduced_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r8 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
-        let r9 = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dials_active_result = dials_active_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dials_chrono_result = dials_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dials_path_ordered_result =
+            dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dials_sorted_result = dials_sorted_router.greedy_shortest_shared_paths(&idx_pairs);
+        let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
+        let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
 
-        let c4 = new_ed.all_have_paths(&r4, &idx_pairs);
-        let c5 = new_ed.all_have_paths(&r5, &idx_pairs);
-        let c6 = new_ed.all_have_paths(&r6, &idx_pairs);
-        let c8 = new_ed.all_have_paths(&r8, &idx_pairs);
-        let c9 = new_ed.all_have_paths(&r9, &idx_pairs);
+        let dials_active_connected = ed.all_have_paths(&dials_active_result, &idx_pairs);
+        let dials_chrono_connected = ed.all_have_paths(&dials_chrono_result, &idx_pairs);
+        let dials_path_ordered_connected =
+            ed.all_have_paths(&dials_path_ordered_result, &idx_pairs);
+        let dials_sorted_connected = ed.all_have_paths(&dials_sorted_result, &idx_pairs);
+        let djkstra_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs);
+        let fastpaths_connected = ed.all_have_paths(&fastpaths_result, &idx_pairs);
 
         let mut all_connected = true;
 
@@ -172,42 +193,51 @@ where
             }};
         }
 
-        check!(c4, "dials_hybrid_reduced");
-        check!(c5, "dials_hybrid_reduced_active");
-        check!(c6, "dials_hybrid_reduced_chrono");
-        check!(c8, "dijkstra");
-        check!(c9, "fastpaths");
+        check!(dials_active_connected, "dials_hybrid_reduced_active");
+        check!(dials_chrono_connected, "dials_hybrid_reduced_chrono");
+        check!(dials_path_ordered_connected, "dials_hybrid_reduced");
+        check!(dials_sorted_connected, "dials_sorted");
+        check!(djkstra_connected, "dijkstra");
+        check!(fastpaths_connected, "fastpaths");
 
         if !all_connected {
             any_failures = true;
             println!("*** Failure using pairs: {wp_pairs:?}");
         }
 
+        fn sum_index_weights(ed: &ExplorationData, idxs: &[usize]) -> u32 {
+            ed.index_to_weight_many(idxs).iter().sum()
+        }
+
         rank_results
-            .get_mut("dials_hybrid_reduced")
+            .get_mut("dials_active")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r4).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &dials_active_result));
         rank_results
-            .get_mut("dials_hybrid_reduced_active")
+            .get_mut("dials_chrono")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r5).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &dials_chrono_result));
         rank_results
-            .get_mut("dials_hybrid_reduced_chrono")
+            .get_mut("dials_path_ordered")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r6).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &dials_path_ordered_result));
+        rank_results
+            .get_mut("dials_sorted")
+            .unwrap()
+            .push(sum_index_weights(&ed, &dials_sorted_result));
         rank_results
             .get_mut("dijkstra")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r8).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &dijkstra_result));
         rank_results
             .get_mut("fastpaths")
             .unwrap()
-            .push(new_ed.index_to_weight_many(&r9).iter().sum::<u32>() as usize);
+            .push(sum_index_weights(&ed, &fastpaths_result));
     }
 
     println!("=== {label} ===");
     for (name, costs) in rank_results {
-        let sum: usize = costs.iter().sum();
+        let sum: u32 = costs.iter().sum();
         println!("{name}: {:?} ({sum})", costs);
     }
 
