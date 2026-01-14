@@ -934,6 +934,33 @@ impl ExplorationData {
             .collect()
     }
 
+    /// Transforms original ref_graph index pairs to reduced_ref_graph index pairs
+    /// by replacing all terminals in all pairs that are removed leaf nodes with their parent.
+    ///
+    /// NOTE: Retains original order.
+    ///
+    /// If transformed source == target then the pair is omitted.
+    pub fn transform_pairs_to_reduced_pairs(
+        &self,
+        pairs: &[(usize, usize)],
+    ) -> (Vec<(usize, usize)>, Vec<usize>) {
+        // We need to track any single hop pairs that are removed leaf nodes
+        // for addition to the ordered_removables.
+        let mut sibling_parents = Vec::new();
+        let mut transformed_pairs: Vec<(usize, usize)> = Vec::new();
+        let leaf_to_parent = &self.leaf_index_to_parent_index;
+        for (orig_s, orig_t) in pairs {
+            let trans_s = leaf_to_parent.get(orig_s).copied().unwrap_or(*orig_s);
+            let trans_t = leaf_to_parent.get(orig_t).copied().unwrap_or(*orig_t);
+            if trans_s != trans_t {
+                transformed_pairs.push((trans_s, trans_t));
+            } else if orig_s != orig_t {
+                sibling_parents.push(trans_s);
+            }
+        }
+        (transformed_pairs, sibling_parents)
+    }
+
     /// Returns the distance between two nodes in the reference graph
     ///
     /// SAFETY: **The path length of ref_graph and reduced_ref_graph will not match

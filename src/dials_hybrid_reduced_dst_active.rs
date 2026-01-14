@@ -87,33 +87,6 @@ impl DialsBiDirHybridRouter {
         }
     }
 
-    /// Transforms original ref_graph index pairs to reduced_ref_graph index pairs
-    /// by replacing all terminals in all pairs that are removed leaf nodes with their parent.
-    ///
-    /// NOTE: Retains original order.
-    ///
-    /// If transformed source == target then the pair is omitted.
-    fn transform_pairs_to_reduced_pairs(
-        &self,
-        pairs: &[(usize, usize)],
-    ) -> (Vec<(usize, usize)>, Vec<usize>) {
-        // We need to track any single hop pairs that are removed leaf nodes
-        // for addition to the ordered_removables.
-        let mut sibling_parents = Vec::new();
-        let mut transformed_pairs: Vec<(usize, usize)> = Vec::new();
-        let leaf_to_parent = &self.exploration_data.leaf_index_to_parent_index;
-        for (orig_s, orig_t) in pairs {
-            let trans_s = leaf_to_parent.get(orig_s).copied().unwrap_or(*orig_s);
-            let trans_t = leaf_to_parent.get(orig_t).copied().unwrap_or(*orig_t);
-            if trans_s != trans_t {
-                transformed_pairs.push((trans_s, trans_t));
-            } else if orig_s != orig_t {
-                sibling_parents.push(trans_s);
-            }
-        }
-        (transformed_pairs, sibling_parents)
-    }
-
     /// Returns the path from `start_wp` to `goal_wp` using Bi-directional Dial's algorithm.
     ///
     /// NOTE: This single pair path finder uses the full ref_graph.
@@ -376,7 +349,9 @@ impl DialsBiDirHybridRouter {
 
         // Pair reduction...
         // NOTE: We need to maintain the original pairs for the deduplication step before returning.
-        let (working_pairs, removables) = self.transform_pairs_to_reduced_pairs(&pairs);
+        let (working_pairs, removables) = self
+            .exploration_data
+            .transform_pairs_to_reduced_pairs(&pairs);
         ordered_removables.extend(removables);
 
         let inbound_neighbors = self.reduced_index_to_in_neighbors.clone();
