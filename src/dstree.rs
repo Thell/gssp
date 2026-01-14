@@ -135,7 +135,7 @@ impl Node {
         // and thereby isolating v.
         // It is called in response of delete node's remove_subtree_union_find
         let s = v.children_start.borrow().next.clone();
-        if s.as_ref().map_or(true, |n| Rc::ptr_eq(n, &v.children_end)) || std::ptr::eq(self, v) {
+        if s.as_ref().is_none_or(|n| Rc::ptr_eq(n, &v.children_end)) || std::ptr::eq(self, v) {
             return;
         }
 
@@ -270,8 +270,8 @@ pub struct DSTree {
 }
 
 impl DSTree {
-    pub fn new(adj_dict: &Vec<SmallVec<[usize; 4]>>, use_union_find: bool) -> Self {
-        let mut instance = Self::setup(&adj_dict, use_union_find);
+    pub fn new(adj_dict: &[SmallVec<[usize; 4]>], use_union_find: bool) -> Self {
+        let mut instance = Self::setup(adj_dict, use_union_find);
         instance.initialize();
         instance
     }
@@ -311,12 +311,13 @@ impl DSTree {
 
     // MARK: Extensions
     pub fn cycle_basis(&mut self, root: Option<usize>) -> Vec<Vec<usize>> {
+        use std::collections::hash_map::Entry::Vacant;
         use std::collections::{HashMap, HashSet};
 
-        if let Some(r) = root {
-            if r >= self.n {
-                return vec![];
-            }
+        if let Some(r) = root
+            && r >= self.n
+        {
+            return vec![];
         }
 
         let nodes_to_use: Vec<usize> = match root {
@@ -348,17 +349,13 @@ impl DSTree {
 
             while let Some(z) = stack.pop() {
                 let zused = used.get(&z).cloned().unwrap_or_default();
-                let neighbors: Vec<usize> = self.nodes[z]
-                    .neighbors
-                    .iter()
-                    .map(|&n| n as usize)
-                    .collect();
+                let neighbors: Vec<usize> = self.nodes[z].neighbors.iter().copied().collect();
 
                 for &neighbor in neighbors.iter().rev() {
-                    if !used.contains_key(&neighbor) {
+                    if let Vacant(e) = used.entry(neighbor) {
                         pred.insert(neighbor, z);
                         stack.push(neighbor);
-                        used.insert(neighbor, HashSet::from([z]));
+                        e.insert(HashSet::from([z]));
                     } else if neighbor == z {
                         cycles.push(vec![z]);
                     } else if !zused.contains(&neighbor) {
@@ -400,11 +397,7 @@ impl DSTree {
         self.nodes[v].flush();
 
         while let Some(node) = stack.pop() {
-            let neighbors: Vec<usize> = self.nodes[node]
-                .neighbors
-                .iter()
-                .map(|&n| n as usize)
-                .collect();
+            let neighbors: Vec<usize> = self.nodes[node].neighbors.iter().copied().collect();
             for neighbor in neighbors {
                 if !visited.contains(&neighbor) {
                     visited.insert(neighbor);
@@ -451,7 +444,7 @@ impl DSTree {
 
         let neighbors = self.nodes[v].neighbors.clone();
         for &neighbor in &neighbors {
-            self.delete_edge(v, neighbor as usize);
+            self.delete_edge(v, neighbor);
         }
 
         self.nodes[v].flush();
@@ -619,15 +612,15 @@ impl DSTree {
 }
 
 impl DSTree {
-    fn setup(adj_dict: &Vec<SmallVec<[usize; 4]>>, use_union_find: bool) -> Self {
+    fn setup(adj_dict: &[SmallVec<[usize; 4]>], use_union_find: bool) -> Self {
         let n = adj_dict.len();
 
         let mut nodes: Vec<Node> = Vec::with_capacity(n);
         for _ in 0..n {
             nodes.push(Node::new());
         }
-        for i in 0..n {
-            nodes[i].neighbors = adj_dict.get(i).unwrap_or(&SmallVec::new()).clone();
+        for (i, node) in nodes.iter_mut().enumerate().take(n) {
+            node.neighbors = adj_dict.get(i).unwrap_or(&SmallVec::new()).clone();
         }
 
         Self {
@@ -705,11 +698,11 @@ impl DSTree {
             while s_index < self.q.len() {
                 let p = self.q[s_index];
                 for j in 0..self.nodes[p as usize].neighbors.len() {
-                    let v = self.nodes[p as usize].neighbors[j] as usize;
+                    let v = self.nodes[p as usize].neighbors[j];
                     if !self.used[v] {
                         self.used[v] = true;
                         self.q.push(v as i32);
-                        self.nodes[v].parent = p as i32;
+                        self.nodes[v].parent = p;
                         if use_union_find {
                             self.nodes[v].root = f as i32;
                             self.nodes[f].insert_l_node(self.l_nodes[v].clone());
@@ -721,7 +714,7 @@ impl DSTree {
 
             let mut i = self.q.len() - 1;
             while i > 0 {
-                let q_idx = self.q[i as usize] as usize;
+                let q_idx = self.q[i] as usize;
                 let p_idx = self.nodes[q_idx].parent as usize;
                 self.nodes[p_idx].subtree_size += self.nodes[q_idx].subtree_size;
                 i -= 1;
@@ -731,7 +724,7 @@ impl DSTree {
             let ss = self.q.len() / 2;
             for i in (0..self.q.len()).rev() {
                 if r == -1 && self.nodes[self.q[i] as usize].subtree_size as usize > ss {
-                    r = self.q[i] as i32;
+                    r = self.q[i];
                 }
             }
             if r != f as i32 {
@@ -909,9 +902,9 @@ impl DSTree {
         self.nodes[u].parent = -1;
         let (ns, nl, need_reroot): (usize, usize, bool) =
             if self.nodes[u].subtree_size > self.nodes[f as usize].subtree_size {
-                (f as usize, u as usize, true)
+                (f as usize, u, true)
             } else {
-                (u as usize, f as usize, false)
+                (u, f as usize, false)
             };
 
         if self.use_union_find && need_reroot {
@@ -920,8 +913,8 @@ impl DSTree {
             self.nodes[u].insert_l_node(self.l_nodes[f as usize].clone());
 
             self.nodes[u].root = u as i32;
-            self.l_nodes[u as usize].borrow_mut().isolate();
-            self.nodes[u as usize].insert_l_node(self.l_nodes[u as usize].clone());
+            self.l_nodes[u].borrow_mut().isolate();
+            self.nodes[u].insert_l_node(self.l_nodes[u].clone());
             self.need_reroot_num += 1;
         }
 
@@ -959,8 +952,8 @@ impl DSTree {
                     continue;
                 }
 
-                if self.nodes[y as usize].parent == x as i32 {
-                    self.q.push(y as i32);
+                if self.nodes[y as usize].parent == x {
+                    self.q.push(y);
                     if !self.used[y as usize] {
                         self.used[y as usize] = true;
                         self.l.push(y as usize);
@@ -987,7 +980,7 @@ impl DSTree {
                 }
 
                 let mut p = self.nodes[x as usize].parent;
-                self.nodes[x as usize].parent = y as i32;
+                self.nodes[x as usize].parent = y;
                 while p != -1 {
                     let pp = self.nodes[p as usize].parent;
                     self.nodes[p as usize].parent = x;
@@ -998,7 +991,7 @@ impl DSTree {
                 let s = (self.nodes[f].subtree_size + self.nodes[u].subtree_size) / 2;
                 let mut r = None;
 
-                let mut p = y as i32;
+                let mut p = y;
                 while p != -1 {
                     self.nodes[p as usize].subtree_size += self.nodes[u].subtree_size;
                     if r.is_none() && self.nodes[p as usize].subtree_size > s {
@@ -1008,7 +1001,7 @@ impl DSTree {
                 }
 
                 let mut p = self.nodes[x as usize].parent;
-                while p != y as i32 {
+                while p != y {
                     self.nodes[x as usize].subtree_size -= self.nodes[p as usize].subtree_size;
                     self.nodes[p as usize].subtree_size += self.nodes[x as usize].subtree_size;
                     x = p;
@@ -1067,8 +1060,8 @@ impl DSTree {
             self.nodes[u].insert_l_node(self.l_nodes[f as usize].clone());
 
             self.nodes[u].root = u as i32;
-            self.l_nodes[u as usize].borrow_mut().isolate();
-            self.nodes[u].insert_l_node(self.l_nodes[u as usize].clone());
+            self.l_nodes[u].borrow_mut().isolate();
+            self.nodes[u].insert_l_node(self.l_nodes[u].clone());
         }
     }
 
@@ -1126,7 +1119,7 @@ impl DSTree {
         for i in 0..self.q.len() {
             let x = self.q[i];
             self.l_nodes[x as usize].borrow_mut().isolate();
-            self.nodes[u as usize].insert_l_node(self.l_nodes[x as usize].clone());
+            self.nodes[u].insert_l_node(self.l_nodes[x as usize].clone());
             self.nodes[x as usize].root = u as i32;
         }
     }

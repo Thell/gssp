@@ -153,7 +153,7 @@ impl DialsRouter {
 
         start_to_meet_path
             .into_iter()
-            .chain(meet_to_goal_path.into_iter())
+            .chain(meet_to_goal_path)
             .collect()
     }
 
@@ -193,7 +193,7 @@ impl DialsRouter {
 
         start_to_meet_path
             .into_iter()
-            .chain(meet_to_goal_path.into_iter())
+            .chain(meet_to_goal_path)
             .collect()
     }
 
@@ -270,7 +270,7 @@ impl DialsRouter {
                     let current_distance = self.forward_data[current_node].0;
 
                     for &(neighbor, weight) in &outbound_neighbors_weighted[current_node] {
-                        let new_distance = current_distance + weight as u32;
+                        let new_distance = current_distance + weight;
                         if new_distance < self.forward_data[neighbor].0
                             && new_distance < best_distance
                         {
@@ -412,7 +412,7 @@ impl DialsRouter {
                 if use_cutoff {
                     while let Some(Reverse((w, idx))) = cutoffs_heap.pop() {
                         if !used_pairs.contains(idx) {
-                            initial_cutoff = w as u32;
+                            initial_cutoff = w;
                             cutoffs_heap.push(Reverse((w, idx)));
                             break;
                         }
@@ -445,20 +445,19 @@ impl DialsRouter {
                         s,
                         t,
                         best_weight,
-                    ) {
-                        if w < best_weight {
-                            best_index = pair_index;
-                            best_weight = w;
+                    ) && w < best_weight
+                    {
+                        best_index = pair_index;
+                        best_weight = w;
 
-                            // SAFETY: Struct's predecessor arrays are scratch arrays so capture
-                            // them before we overwrite them with the next pair's predecessors
-                            best_forward_data.copy_from_slice(&self.forward_data);
-                            best_reverse_data.copy_from_slice(&self.reverse_data);
-                            best_meet = meet;
+                        // SAFETY: Struct's predecessor arrays are scratch arrays so capture
+                        // them before we overwrite them with the next pair's predecessors
+                        best_forward_data.copy_from_slice(&self.forward_data);
+                        best_reverse_data.copy_from_slice(&self.reverse_data);
+                        best_meet = meet;
 
-                            if w == 0 {
-                                break;
-                            }
+                        if w == 0 {
+                            break;
                         }
                     }
                 }

@@ -51,8 +51,8 @@ impl DijkstraRouter {
     }
 
     pub fn query_wp(&mut self, start_wp: usize, goal_wp: usize) -> Option<Vec<usize>> {
-        let s = self.exploration_data.waypoint_to_index[&start_wp] as usize;
-        let t = self.exploration_data.waypoint_to_index[&goal_wp] as usize;
+        let s = self.exploration_data.waypoint_to_index[&start_wp];
+        let t = self.exploration_data.waypoint_to_index[&goal_wp];
         let s = NodeIndex::new(s);
         let t = NodeIndex::new(t);
         let _ = self.bidirectional_dials(&self.graph.clone(), s, t, None)?;
@@ -319,7 +319,7 @@ pub fn bidirectional_dijkstra<G, K>(
     reverse_predecessors: &mut HashMap<G::NodeId, G::NodeId>,
     meet_from: &mut G::NodeId,
     meet_to: &mut G::NodeId,
-    cutoff: Option<K>, // ← new parameter
+    cutoff: Option<K>,
 ) -> Option<K>
 where
     G: Visitable + IntoEdgesDirected,
@@ -349,10 +349,10 @@ where
         let v = backward_heap.pop().unwrap().1;
 
         // Early pruning: if current best + remaining optimistic distance already exceeds cutoff
-        if let (Some(best), Some(cut)) = (best_value, cutoff) {
-            if best >= cut {
-                break;
-            }
+        if let (Some(best), Some(cut)) = (best_value, cutoff)
+            && best >= cut
+        {
+            break;
         }
 
         forward_visited.visit(u);
@@ -368,10 +368,10 @@ where
 
             // Prune: don't explore this neighbor if path would exceed cutoff
             let optimistic_next = distance_to_u + current_edge_cost;
-            if let Some(cut) = cutoff {
-                if optimistic_next >= cut {
-                    continue;
-                }
+            if let Some(cut) = cutoff
+                && optimistic_next >= cut
+            {
+                continue;
             }
 
             if !forward_visited.is_visited(&x) {
@@ -395,13 +395,13 @@ where
 
             if backward_visited.is_visited(&x) {
                 let potential = distance_to_u + current_edge_cost + backward_distance[&x];
-                if let Some(cut) = cutoff {
-                    if potential >= cut {
-                        continue;
-                    }
+                if let Some(cut) = cutoff
+                    && potential >= cut
+                {
+                    continue;
                 }
 
-                if best_value.map_or(true, |b| potential < b) {
+                if best_value.is_none_or(|b| potential < b) {
                     best_value = Some(potential);
                     best_connection = Some((u, x));
                 }
@@ -414,10 +414,10 @@ where
             let current_edge_cost = *edge.weight();
 
             let optimistic_next = distance_to_v + current_edge_cost;
-            if let Some(cut) = cutoff {
-                if optimistic_next >= cut {
-                    continue;
-                }
+            if let Some(cut) = cutoff
+                && optimistic_next >= cut
+            {
+                continue;
             }
 
             if !backward_visited.is_visited(&x) {
@@ -441,13 +441,13 @@ where
 
             if forward_visited.is_visited(&x) {
                 let potential = distance_to_v + current_edge_cost + forward_distance[&x];
-                if let Some(cut) = cutoff {
-                    if potential >= cut {
-                        continue;
-                    }
+                if let Some(cut) = cutoff
+                    && potential >= cut
+                {
+                    continue;
                 }
 
-                if best_value.map_or(true, |b| potential < b) {
+                if best_value.is_none_or(|b| potential < b) {
                     best_value = Some(potential);
                     best_connection = Some((x, v));
                 }
@@ -455,13 +455,13 @@ where
         }
 
         // Early termination when current fronts are too far from best known
-        if let Some(best) = best_value {
-            if distance_to_u + distance_to_v >= best {
-                let (from, to) = best_connection.unwrap();
-                *meet_from = from;
-                *meet_to = to;
-                return Some(best);
-            }
+        if let Some(best) = best_value
+            && distance_to_u + distance_to_v >= best
+        {
+            let (from, to) = best_connection.unwrap();
+            *meet_from = from;
+            *meet_to = to;
+            return Some(best);
         }
     }
 

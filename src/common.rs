@@ -384,11 +384,11 @@ impl ExplorationData {
             let current_node_weight = index_to_weight[node_idx.index()];
             let in_neighbors_weighted: SmallVec<[(usize, u32); 4]> = in_neighbors
                 .iter()
-                .map(|&i| (i, current_node_weight as u32))
+                .map(|&i| (i, current_node_weight))
                 .collect();
             let out_neighbors_weighted: SmallVec<[(usize, u32); 4]> = out_neighbors
                 .iter()
-                .map(|&i| (i, index_to_weight[i] as u32))
+                .map(|&i| (i, index_to_weight[i]))
                 .collect();
 
             index_to_in_neighbors.push(in_neighbors);
@@ -569,11 +569,11 @@ impl ExplorationData {
             let current_node_weight = index_to_weight[node_idx.index()];
             let in_neighbors_weighted: SmallVec<[(usize, u32); 4]> = in_neighbors
                 .iter()
-                .map(|&i| (i, current_node_weight as u32))
+                .map(|&i| (i, current_node_weight))
                 .collect();
             let out_neighbors_weighted: SmallVec<[(usize, u32); 4]> = out_neighbors
                 .iter()
-                .map(|&i| (i, index_to_weight[i] as u32))
+                .map(|&i| (i, index_to_weight[i]))
                 .collect();
 
             reduced_index_to_in_neighbors.push(in_neighbors);
@@ -1177,14 +1177,14 @@ impl PDBatchGenerator {
                 .filter(|&(s, t)| !tmp_connected_pairs.contains(&(*s, *t)));
 
             for (s, t) in active_pairs {
-                let terminal_in_cc = cc.contains(&s);
+                let terminal_in_cc = cc.contains(s);
 
                 let root_in_cc = if t == &super_root_index {
                     cc.intersection(&self.exploration_data.base_town_indices)
                         .next()
                         .is_some()
                 } else {
-                    cc.contains(&t)
+                    cc.contains(t)
                 };
 
                 if !terminal_in_cc && !root_in_cc {

@@ -75,7 +75,7 @@ impl FastPathsRouter {
         Some(self.exploration_data.index_to_waypoint_many(path))
     }
 
-    pub fn greedy_shortest_shared_paths(&mut self, pairs: &Vec<(usize, usize)>) -> Vec<usize> {
+    pub fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
         let mut ordered_removables = Vec::with_capacity(self.exploration_data.num_nodes);
 
         // NOTE: Sorting pairs first by target then by source gives better approximations.
