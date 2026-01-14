@@ -32,7 +32,7 @@ fixedbitset = "0.5.7"
 hashbrown = "0.16.1"
 
 [[bench]]
-name = "bench_dials_hybrid_reduced"
+name = "bench_dials_path_ordered"
 harness = false
 
 [[bench]]

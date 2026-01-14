@@ -2,10 +2,9 @@
 
 use std::collections::HashMap;
 
+use exploration_cch::dials_path_ordered::DialsRouter as DialsPathOrdered;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
-
-use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter as DialsBiDirHybridRouterReduced;
 
 use exploration_cch::common::ExplorationData;
 
@@ -20,17 +19,12 @@ const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 8] = [5, 10, 50, 75, 100, 125, 150, 175
 fn test_approximation_costs_seeded() {
     let mut new_ed = ExplorationData::load_from_json(None);
 
-    let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
+    let mut dials_hybrid_reduced_router = DialsPathOrdered::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
     let mut fastpaths_router = FastPathsRouter::new(None);
 
     let mut rank_results = HashMap::with_capacity(5);
-    for str in [
-        "dials_bidir_hybrid",
-        "dials_hybrid_reduced",
-        "dijkstra",
-        "fastpaths",
-    ] {
+    for str in ["dials_path_ordered", "dijkstra", "fastpaths"] {
         rank_results.insert(str.to_string(), Vec::new());
     }
 

@@ -1,19 +1,25 @@
-// dials_hybrid_reduced.rs
+// dials_path_ordered.rs
 
 /// Implementation of Bi-directional Dial's algorithm.
 ///
-/// Base Reference reference graph details:
+/// Runs the 'greedy shortest shared path' algorithm on the reference graph
+/// to build an approximation to the Steiner forest problem and returns all
+/// intermediate nodes on all paths in 'as added' path order.
+///
+/// Base reference graph details:
 /// * Node weighted planar graph node weights in range 0..=3
 /// * 947 nodes and 2149 edges
 /// * 472 leaf nodes; 386 degree 2 to 4 nodes; 89 >= 5 degree nodes
 /// * Bi-directional anti-parallel edges with head node weight as edge weight
 ///
 /// Reduced reference graph has all leaf nodes removed.
+/// Super root node is added with in edges only from base towns.
 ///
 /// Key components:
 /// * Bi-directional Dial's algorithm
 /// * Batching via Primal-Dual algorithm
 /// * Contraction Hierarchy cutoff generation
+/// * DSTree constant connectivity query
 ///
 use std::cmp::Reverse;
 
@@ -24,7 +30,7 @@ use smallvec::SmallVec;
 use crate::common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
 use crate::dstree::DSTree;
 
-pub struct DialsBiDirHybridRouter {
+pub struct DialsRouter {
     pub exploration_data: ExplorationData,
 
     // reference graph
@@ -46,7 +52,7 @@ pub struct DialsBiDirHybridRouter {
     dials_touched_indices: FixedBitSet,
 }
 
-impl DialsBiDirHybridRouter {
+impl DialsRouter {
     pub fn new(path: Option<&str>) -> Self {
         let ed = ExplorationData::load_from_json(path);
 
@@ -69,7 +75,7 @@ impl DialsBiDirHybridRouter {
 
         let num_nodes = ed.num_nodes;
 
-        DialsBiDirHybridRouter {
+        DialsRouter {
             exploration_data: ed,
             index_to_weight,
             index_to_in_neighbors,
@@ -485,7 +491,6 @@ impl DialsBiDirHybridRouter {
                 if best_index == usize::MAX {
                     let cutoff_failed = used_pairs.count_ones(..) != expected_ones_count;
                     if use_cutoff && cutoff_failed {
-                        // println!("gssp: disabling cutoff...");
                         use_cutoff = false;
                         continue;
                     }
@@ -534,7 +539,7 @@ mod tests {
     fn test_pair_shortest_paths() {
         let mut ed = ExplorationData::load_from_json(None);
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let mut passed_test = true;
         let mut tests_processed = 0;
@@ -615,7 +620,7 @@ mod tests {
     fn test_pair_shortest_paths_gssp() {
         let mut ed = ExplorationData::load_from_json(None);
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let mut passed_test = true;
         let mut tests_processed = 0;
@@ -705,7 +710,7 @@ mod tests {
     fn test_pairs_are_connected() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut test_router = DialsBiDirHybridRouter::new(None);
+        let mut test_router = DialsRouter::new(None);
 
         let wp_pairs_vec =
             test_router
@@ -740,7 +745,7 @@ mod tests {
     fn test_basic_greedy_shortest_shared_paths_correctness() {
         let ed = ExplorationData::load_from_json(None);
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let test_pairs: Vec<(usize, usize)> =
             vec![(144, 26), (131, 1), (1688, 601), (1683, 302), (952, 301)];
@@ -786,7 +791,7 @@ mod tests {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
 
@@ -828,7 +833,7 @@ mod tests {
             .map(|&(from, to)| (ed.waypoint_to_index[&from], ed.waypoint_to_index[&to]))
             .collect();
 
-        let mut router = DialsBiDirHybridRouter::new(None);
+        let mut router = DialsRouter::new(None);
 
         let ordered_removables = router.greedy_shortest_shared_paths(&idx_pairs);
 

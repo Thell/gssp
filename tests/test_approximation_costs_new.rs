@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
 
-use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter as DialsBiDirHybridRouterReduced;
 use exploration_cch::dials_hybrid_reduced_dst_active::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedActive;
 use exploration_cch::dials_hybrid_reduced_dst_chrono::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedChrono;
+use exploration_cch::dials_path_ordered::DialsRouter as DialsPathOrdered;
 
 use exploration_cch::common::ExplorationData;
 
@@ -22,7 +22,7 @@ where
 {
     let mut new_ed = ExplorationData::load_from_json(None);
 
-    let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
+    let mut dials_path_ordered_router = DialsPathOrdered::new(None);
     let mut dials_hybrid_reduced_active_router = DialsBiDirHybridRouterReducedActive::new(None);
     let mut dials_hybrid_reduced_chrono_router = DialsBiDirHybridRouterReducedChrono::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
@@ -30,7 +30,7 @@ where
 
     let mut rank_results = HashMap::new();
     for name in [
-        "dials_hybrid_reduced",
+        "dials_path_ordered",
         "dials_hybrid_reduced_active",
         "dials_hybrid_reduced_chrono",
         "dijkstra",
@@ -50,7 +50,7 @@ where
             .map(|(a, b)| (new_ed.waypoint_to_index[a], new_ed.waypoint_to_index[b]))
             .collect();
 
-        let r4 = dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r4 = dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs);
         let r5 = dials_hybrid_reduced_active_router.greedy_shortest_shared_paths(&idx_pairs);
         let r6 = dials_hybrid_reduced_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
         let r8 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
@@ -121,7 +121,7 @@ where
 {
     let mut new_ed = ExplorationData::load_from_json(None);
 
-    let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
+    let mut dials_path_ordered_router = DialsPathOrdered::new(None);
     let mut dials_hybrid_reduced_active_router = DialsBiDirHybridRouterReducedActive::new(None);
     let mut dials_hybrid_reduced_chrono_router = DialsBiDirHybridRouterReducedChrono::new(None);
     let mut dijkstra_router = DijkstraRouter::new(None);
@@ -129,7 +129,7 @@ where
 
     let mut rank_results = HashMap::new();
     for name in [
-        "dials_hybrid_reduced",
+        "dials_path_ordered",
         "dials_hybrid_reduced_active",
         "dials_hybrid_reduced_chrono",
         "dijkstra",
@@ -149,7 +149,7 @@ where
             .map(|(a, b)| (new_ed.waypoint_to_index[a], new_ed.waypoint_to_index[b]))
             .collect();
 
-        let r4 = dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs);
+        let r4 = dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs);
         let r5 = dials_hybrid_reduced_active_router.greedy_shortest_shared_paths(&idx_pairs);
         let r6 = dials_hybrid_reduced_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
         let r8 = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
