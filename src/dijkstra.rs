@@ -260,10 +260,8 @@ impl DijkstraRouter {
                 }
 
                 if let Some(pair) = best_pair {
-                    // println!("  found shortest path of weight: {}", best_weight);
-
                     active_pairs.swap_remove(best_index);
-                    used_pairs.insert(best_index);
+
                     let orig_pair = (pair.0.index(), pair.1.index());
                     if let Some(original_idx) = pairs.iter().position(|&p| p == orig_pair) {
                         used_pairs.insert(original_idx);
@@ -290,7 +288,6 @@ impl DijkstraRouter {
                 } else {
                     let cutoff_failed = used_pairs.count_ones(..) != expected_ones_count;
                     if use_cutoff && cutoff_failed {
-                        // println!("gssp: disabling cutoff...");
                         use_cutoff = false;
                         continue;
                     }
