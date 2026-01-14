@@ -14,7 +14,6 @@
 /// * Bi-directional Dial's algorithm
 /// * Batching via Primal-Dual algorithm
 /// * Contraction Hierarchy cutoff generation
-/// * Pair filtering via DSTree constant-time connectivity checks
 ///
 use std::cmp::Reverse;
 
@@ -409,12 +408,19 @@ impl DialsBiDirHybridRouter {
         let mut best_reverse_data = vec![(u32::MAX, u32::MAX); self.reverse_data.len()];
         let mut best_meet: usize = usize::MAX;
 
-        // NOTE: Hybrid Variant A with dstree
-        for batch in self
-            .batch_generator
-            .generate_pair_batches(&working_pairs, 50)
-        {
-            let mut active_pairs = batch.to_vec();
+        let pair_index_to_pair_key: IntMap<usize, (usize, usize)> = working_pairs
+            .iter()
+            .enumerate()
+            .map(|(i, &(s, t))| (i, (s, t)))
+            .collect();
+
+        let batches = self.batch_generator.generate_pair_index_batches(
+            &working_pairs,
+            &pair_index_to_pair_key,
+            20,
+        );
+
+        for batch in batches {
             let mut use_cutoff = true;
             let expected_ones_count = batch.len() + used_pairs.count_ones(..);
 
@@ -433,11 +439,16 @@ impl DialsBiDirHybridRouter {
                 }
 
                 let mut best_index = usize::MAX;
-                let mut best_pair = None;
                 let mut best_weight = initial_cutoff;
 
-                for (i, &(s, t)) in active_pairs.iter().enumerate() {
-                    // Capture pairs connected as a side-effect of connecting other pairs.
+                for &pair_index in &batch {
+                    if used_pairs.contains(pair_index) {
+                        continue;
+                    }
+
+                    let &(s, t) = &pair_index_to_pair_key[&pair_index];
+
+                    // // Capture pairs connected as a side-effect of connecting other pairs.
                     if t != super_root_index && self.dstree.query(s, t) {
                         if let Some(original_idx) = working_pairs.iter().position(|&p| p == (s, t))
                         {
@@ -455,10 +466,11 @@ impl DialsBiDirHybridRouter {
                         best_weight,
                     ) {
                         if w < best_weight {
-                            best_index = i;
-                            best_pair = Some((s, t));
+                            best_index = pair_index;
                             best_weight = w;
 
+                            // SAFETY: Struct's predecessor arrays are scratch arrays so capture
+                            // them before we overwrite them with the next pair's predecessors
                             best_forward_data.copy_from_slice(&self.forward_data);
                             best_reverse_data.copy_from_slice(&self.reverse_data);
                             best_meet = meet;
@@ -470,34 +482,7 @@ impl DialsBiDirHybridRouter {
                     }
                 }
 
-                if let Some(pair) = best_pair {
-                    active_pairs.swap_remove(best_index);
-
-                    if let Some(original_idx) = working_pairs.iter().position(|&p| p == pair) {
-                        used_pairs.insert(original_idx);
-                    }
-
-                    let path = self.rebuild_path_bidir_from(
-                        pair.0,
-                        pair.1,
-                        best_meet,
-                        &best_forward_data,
-                        &best_reverse_data,
-                    );
-
-                    let mut u = pair.0;
-                    for v in path {
-                        weights[v] = 0;
-                        let pos_map = &out_nbr_pos_maps[v];
-                        for &n in inbound_neighbors[v].iter() {
-                            outbound_neighbors_weighted[n][pos_map[&n]].1 = 0;
-                        }
-                        if v != super_root_index {
-                            self.dstree.insert_edge(u, v);
-                        }
-                        u = v;
-                    }
-                } else {
+                if best_index == usize::MAX {
                     let cutoff_failed = used_pairs.count_ones(..) != expected_ones_count;
                     if use_cutoff && cutoff_failed {
                         // println!("gssp: disabling cutoff...");
@@ -505,6 +490,31 @@ impl DialsBiDirHybridRouter {
                         continue;
                     }
                     break;
+                }
+                used_pairs.insert(best_index);
+
+                let (s, t) = pair_index_to_pair_key[&best_index];
+                let path = self.rebuild_path_bidir_from(
+                    s,
+                    t,
+                    best_meet,
+                    &best_forward_data,
+                    &best_reverse_data,
+                );
+
+                // Zero-weight augmentation to encourage shared paths.
+                // Path nodes are settled (incoming edges are free) and intermediates are connected.
+                let mut u = s;
+                for v in path {
+                    weights[v] = 0;
+                    let pos_map = &out_nbr_pos_maps[v];
+                    for &n in inbound_neighbors[v].iter() {
+                        outbound_neighbors_weighted[n][pos_map[&n]].1 = 0;
+                    }
+                    if v != super_root_index {
+                        self.dstree.insert_edge(u, v);
+                    }
+                    u = v;
                 }
             }
         }
