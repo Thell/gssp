@@ -2,7 +2,6 @@ pub mod common;
 pub mod new_common;
 
 pub mod dstree;
-// pub mod idtree;
 
 pub mod dijkstra;
 pub mod fast_path;
