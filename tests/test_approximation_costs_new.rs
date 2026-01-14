@@ -30,13 +30,11 @@ where
 
     let mut rank_results = HashMap::new();
     for name in [
-        "dials_bidir_hybrid",
         "dials_hybrid_reduced",
         "dials_hybrid_reduced_active",
         "dials_hybrid_reduced_chrono",
         "dijkstra",
         "fastpaths",
-        "routingkit",
     ] {
         rank_results.insert(name.to_string(), Vec::new());
     }
