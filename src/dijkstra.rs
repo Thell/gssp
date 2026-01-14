@@ -1,7 +1,8 @@
 // dijkstra.rs
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::hash::Hash;
-use std::{cmp::Reverse, collections::BinaryHeap};
 
 use fixedbitset::FixedBitSet;
 use hashbrown::hash_map::{
@@ -16,7 +17,7 @@ use petgraph::stable_graph::StableDiGraph;
 use petgraph::visit::{IntoEdgesDirected, VisitMap, Visitable};
 
 use crate::new_common::{ExplorationData, PDBatchGenerator, canonicalize_pairs};
-use crate::scored::MinScored;
+use crate::scored::MinScored; // for petgraph
 
 pub struct DijkstraRouter {
     pub exploration_data: ExplorationData,

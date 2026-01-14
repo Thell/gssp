@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::vec;
@@ -389,6 +387,7 @@ impl DSTree {
     }
 
     pub fn node_connected_component(&mut self, v: usize) -> Vec<usize> {
+        use std::collections::HashSet;
         if v >= self.n {
             return vec![];
         }
@@ -420,6 +419,7 @@ impl DSTree {
     }
 
     pub fn num_connected_components(&mut self) -> usize {
+        use std::collections::HashSet;
         let mut num_components = 0;
         let mut visited = HashSet::new();
 

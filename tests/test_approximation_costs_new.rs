@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 
-use exploration_cch::common::ExplorationData;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
 
@@ -15,14 +14,13 @@ use exploration_cch::dials_hybrid_reduced::DialsBiDirHybridRouter as DialsBiDirH
 use exploration_cch::dials_hybrid_reduced_dst_active::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedActive;
 use exploration_cch::dials_hybrid_reduced_dst_chrono::DialsBiDirHybridRouter as DialsBiDirHybridRouterReducedChrono;
 
-use exploration_cch::new_common::ExplorationData as NewExplorationData;
+use exploration_cch::new_common::ExplorationData;
 
 fn run_test<F>(label: &str, gen_pairs: F)
 where
-    F: Fn(&mut NewExplorationData, usize) -> Vec<(usize, usize)>,
+    F: Fn(&mut ExplorationData, usize) -> Vec<(usize, usize)>,
 {
-    let ed = ExplorationData::load_from_json(None);
-    let mut new_ed = NewExplorationData::load_from_json(None);
+    let mut new_ed = ExplorationData::load_from_json(None);
 
     let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
     let mut dials_hybrid_reduced_active_router = DialsBiDirHybridRouterReducedActive::new(None);
@@ -51,7 +49,7 @@ where
         let wp_pairs = gen_pairs(&mut new_ed, pair_count);
         let idx_pairs: Vec<(usize, usize)> = wp_pairs
             .iter()
-            .map(|(a, b)| (ed.waypoint_to_index[a], ed.waypoint_to_index[b]))
+            .map(|(a, b)| (new_ed.waypoint_to_index[a], new_ed.waypoint_to_index[b]))
             .collect();
 
         let r4 = dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs);
@@ -63,8 +61,8 @@ where
         let c4 = new_ed.all_have_paths(&r4, &idx_pairs);
         let c5 = new_ed.all_have_paths(&r5, &idx_pairs);
         let c6 = new_ed.all_have_paths(&r6, &idx_pairs);
-        let c8 = ed.all_have_paths(&r8, &idx_pairs);
-        let c9 = ed.all_have_paths(&r9, &idx_pairs);
+        let c8 = new_ed.all_have_paths(&r8, &idx_pairs);
+        let c9 = new_ed.all_have_paths(&r9, &idx_pairs);
 
         let mut all_connected = true;
 
@@ -88,12 +86,6 @@ where
             println!("*** Failure using pairs: {wp_pairs:?}");
         }
 
-        macro_rules! cost {
-            ($ed:expr, $res:expr) => {
-                $ed.index_to_weight_many(&$res).iter().sum::<usize>()
-            };
-        }
-
         rank_results
             .get_mut("dials_hybrid_reduced")
             .unwrap()
@@ -109,11 +101,11 @@ where
         rank_results
             .get_mut("dijkstra")
             .unwrap()
-            .push(cost!(ed, r8));
+            .push(new_ed.index_to_weight_many(&r8).iter().sum::<u32>() as usize);
         rank_results
             .get_mut("fastpaths")
             .unwrap()
-            .push(cost!(ed, r9));
+            .push(new_ed.index_to_weight_many(&r9).iter().sum::<u32>() as usize);
     }
 
     println!("=== {label} ===");
@@ -127,10 +119,9 @@ where
 
 fn run_test_super_root<F>(label: &str, gen_pairs: F)
 where
-    F: Fn(&mut NewExplorationData, usize) -> Vec<(usize, usize)>,
+    F: Fn(&mut ExplorationData, usize) -> Vec<(usize, usize)>,
 {
-    let ed = ExplorationData::load_from_json(None);
-    let mut new_ed = NewExplorationData::load_from_json(None);
+    let mut new_ed = ExplorationData::load_from_json(None);
 
     let mut dials_hybrid_reduced_router = DialsBiDirHybridRouterReduced::new(None);
     let mut dials_hybrid_reduced_active_router = DialsBiDirHybridRouterReducedActive::new(None);
@@ -140,13 +131,11 @@ where
 
     let mut rank_results = HashMap::new();
     for name in [
-        "dials_bidir_hybrid",
         "dials_hybrid_reduced",
         "dials_hybrid_reduced_active",
         "dials_hybrid_reduced_chrono",
         "dijkstra",
         "fastpaths",
-        "routingkit",
     ] {
         rank_results.insert(name.to_string(), Vec::new());
     }
@@ -159,7 +148,7 @@ where
         let wp_pairs = gen_pairs(&mut new_ed, pair_count);
         let idx_pairs: Vec<(usize, usize)> = wp_pairs
             .iter()
-            .map(|(a, b)| (ed.waypoint_to_index[a], ed.waypoint_to_index[b]))
+            .map(|(a, b)| (new_ed.waypoint_to_index[a], new_ed.waypoint_to_index[b]))
             .collect();
 
         let r4 = dials_hybrid_reduced_router.greedy_shortest_shared_paths(&idx_pairs);
@@ -171,8 +160,8 @@ where
         let c4 = new_ed.all_have_paths(&r4, &idx_pairs);
         let c5 = new_ed.all_have_paths(&r5, &idx_pairs);
         let c6 = new_ed.all_have_paths(&r6, &idx_pairs);
-        let c8 = ed.all_have_paths(&r8, &idx_pairs);
-        let c9 = ed.all_have_paths(&r9, &idx_pairs);
+        let c8 = new_ed.all_have_paths(&r8, &idx_pairs);
+        let c9 = new_ed.all_have_paths(&r9, &idx_pairs);
 
         let mut all_connected = true;
 
@@ -196,12 +185,6 @@ where
             println!("*** Failure using pairs: {wp_pairs:?}");
         }
 
-        macro_rules! cost {
-            ($ed:expr, $res:expr) => {
-                $ed.index_to_weight_many(&$res).iter().sum::<usize>()
-            };
-        }
-
         rank_results
             .get_mut("dials_hybrid_reduced")
             .unwrap()
@@ -217,11 +200,11 @@ where
         rank_results
             .get_mut("dijkstra")
             .unwrap()
-            .push(cost!(ed, r8));
+            .push(new_ed.index_to_weight_many(&r8).iter().sum::<u32>() as usize);
         rank_results
             .get_mut("fastpaths")
             .unwrap()
-            .push(cost!(ed, r9));
+            .push(new_ed.index_to_weight_many(&r9).iter().sum::<u32>() as usize);
     }
 
     println!("=== {label} ===");
