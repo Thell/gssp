@@ -15,19 +15,11 @@ use rand::{Rng, seq::SliceRandom};
 use rapidhash::{RapidHashMap, RapidHashSet};
 use smallvec::SmallVec;
 
-#[derive(serde::Deserialize, Debug, Clone)]
-pub struct Position {
-    pub x: f64,
-    pub z: f64,
-    pub y: f64,
-}
-
 #[derive(serde::Deserialize)]
 pub struct ExplorationNodeDataInternal {
     pub need_exploration_point: u32,
     pub is_base_town: bool,
     pub link_list: Vec<usize>,
-    pub position: Position,
 
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
@@ -41,7 +33,6 @@ pub struct ExplorationNodeData {
     pub is_base_town: bool,
     pub in_neighbors: Vec<usize>,
     pub out_neighbors: Vec<usize>,
-    pub position: Position,
     pub extra: HashMap<String, serde_json::Value>,
 }
 
@@ -202,7 +193,6 @@ impl ExplorationData {
                     in_neighbors: data.link_list.clone(),
                     out_neighbors: data.link_list,
                     extra: data.extra,
-                    position: data.position,
                 };
                 (waypoint_key, node_data)
             })
@@ -275,11 +265,6 @@ impl ExplorationData {
             in_neighbors: base_town_nodes.iter().map(|n| n.waypoint_key).collect(),
             out_neighbors: vec![],
             extra: HashMap::new(),
-            position: Position {
-                x: 0.,
-                y: 0.,
-                z: 0.,
-            },
         });
         nodes.sort_by_key(|n| n.waypoint_key);
         for node in nodes.iter_mut() {
