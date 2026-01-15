@@ -52,24 +52,14 @@ fn main() {
         .exploration_data
         .generate_idx_pairs_seeded(pair_count, true, Some(5));
 
-    let idx_pairs: Vec<(usize, usize)> = pairs
-        .iter()
-        .map(|&(from, to)| {
-            (
-                router.exploration_data.waypoint_to_index[&from],
-                router.exploration_data.waypoint_to_index[&to],
-            )
-        })
-        .collect();
-
     info!(
         "Running greedy_shortest_shared_paths for {} iterations over {} pairs",
         iter_count,
-        idx_pairs.len()
+        pairs.len()
     );
 
     for _iter in 0..iter_count {
-        let _ = router.greedy_shortest_shared_paths(&idx_pairs);
+        let _ = router.greedy_shortest_shared_paths(&pairs);
     }
 
     info!("Done.");
