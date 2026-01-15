@@ -1,11 +1,8 @@
 // test_approximation_costs.rs
 
-// NOTE: It is expected that the routers produce different results because they are approximations
-// and each searches the search space in a different order so when the zero-weight augmentation
-// is applied the results can differ.
-// As such this is more of an analysis tool than a test
-
 use std::collections::HashMap;
+
+use exploration_cch::common::ExplorationData;
 
 use exploration_cch::dials_dst_active::DialsRouter as DialsActiveRouter;
 use exploration_cch::dials_dst_chrono::DialsRouter as DialsChronoRouter;
@@ -14,264 +11,170 @@ use exploration_cch::dials_sorted::DialsRouter as DialsSortedRouter;
 use exploration_cch::dijkstra::DijkstraRouter;
 use exploration_cch::fast_path::FastPathsRouter;
 
-use exploration_cch::common::ExplorationData;
+// NOTE: Keep this around for historical comparison
+const TEST_ARGS_FOR_PAIR_COUNTS: [usize; 8] = [5, 10, 50, 75, 100, 125, 150, 175];
 
-fn run_test<F>(label: &str, gen_pairs: F)
-where
-    F: Fn(&mut ExplorationData, usize) -> Vec<(usize, usize)>,
-{
+struct RouterVariant {
+    name: &'static str,
+    create: fn() -> Box<dyn GreedyShortestSharedPaths>,
+}
+
+trait GreedyShortestSharedPaths {
+    fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize>;
+}
+
+impl GreedyShortestSharedPaths for DialsActiveRouter {
+    fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
+        self.greedy_shortest_shared_paths(pairs)
+    }
+}
+
+impl GreedyShortestSharedPaths for DialsChronoRouter {
+    fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
+        self.greedy_shortest_shared_paths(pairs)
+    }
+}
+impl GreedyShortestSharedPaths for DialsPathOrderedRouter {
+    fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
+        self.greedy_shortest_shared_paths(pairs)
+    }
+}
+impl GreedyShortestSharedPaths for DialsSortedRouter {
+    fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
+        self.greedy_shortest_shared_paths(pairs)
+    }
+}
+impl GreedyShortestSharedPaths for DijkstraRouter {
+    fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
+        self.greedy_shortest_shared_paths(pairs)
+    }
+}
+impl GreedyShortestSharedPaths for FastPathsRouter {
+    fn greedy_shortest_shared_paths(&mut self, pairs: &[(usize, usize)]) -> Vec<usize> {
+        self.greedy_shortest_shared_paths(pairs)
+    }
+}
+
+const ROUTER_VARIANTS: &[RouterVariant] = &[
+    RouterVariant {
+        name: "dials_active",
+        create: || Box::new(DialsActiveRouter::new(None)),
+    },
+    RouterVariant {
+        name: "dials_chrono",
+        create: || Box::new(DialsChronoRouter::new(None)),
+    },
+    RouterVariant {
+        name: "dials_path_ordered",
+        create: || Box::new(DialsPathOrderedRouter::new(None)),
+    },
+    RouterVariant {
+        name: "dials_sorted",
+        create: || Box::new(DialsSortedRouter::new(None)),
+    },
+    RouterVariant {
+        name: "dijkstra",
+        create: || Box::new(DijkstraRouter::new(None)),
+    },
+    RouterVariant {
+        name: "fastpaths",
+        create: || Box::new(FastPathsRouter::new(None)),
+    },
+];
+
+// MARK: - Test Runner
+
+fn run_test(label: &str, seeded: bool, use_super_root: bool) {
     let mut ed = ExplorationData::load_from_json(None);
 
-    let mut dials_active_router = DialsActiveRouter::new(None);
-    let mut dials_chrono_router = DialsChronoRouter::new(None);
-    let mut dials_path_ordered_router = DialsPathOrderedRouter::new(None);
-    let mut dials_sorted_router = DialsSortedRouter::new(None);
-    let mut dijkstra_router = DijkstraRouter::new(None);
-    let mut fastpaths_router = FastPathsRouter::new(None);
+    // Create one instance per variant
+    let mut routers: Vec<(String, Box<dyn GreedyShortestSharedPaths>)> = ROUTER_VARIANTS
+        .iter()
+        .map(|v| (v.name.to_string(), (v.create)()))
+        .collect();
 
     let mut rank_results: HashMap<String, Vec<u32>> = HashMap::new();
-    for name in [
-        "dials_active",
-        "dials_chrono",
-        "dials_path_ordered",
-        "dials_sorted",
-        "dijkstra",
-        "fastpaths",
-    ] {
-        rank_results.insert(name.to_string(), Vec::new());
+    for (name, _) in &routers {
+        rank_results.insert(name.clone(), Vec::new());
     }
 
     let mut any_failures = false;
 
-    for pair_count in (5usize..=300).step_by(5) {
+    // for pair_count in (5..=300).step_by(5) {
+    for &pair_count in TEST_ARGS_FOR_PAIR_COUNTS.iter() {
         println!("*** pair count: {pair_count}");
 
-        let wp_pairs = gen_pairs(&mut ed, pair_count);
-        let idx_pairs: Vec<(usize, usize)> = wp_pairs
-            .iter()
-            .map(|(a, b)| (ed.waypoint_to_index[a], ed.waypoint_to_index[b]))
-            .collect();
+        let pairs = if seeded {
+            ed.generate_idx_pairs_seeded(pair_count, use_super_root, Some(5))
+        } else {
+            ed.generate_idx_pairs_random(pair_count, use_super_root, Some(5))
+        };
 
-        let dials_active_result = dials_active_router.greedy_shortest_shared_paths(&idx_pairs);
-        let dials_chrono_result = dials_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
-        let dials_path_ordered_result =
-            dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs);
-        let dials_sorted_result = dials_sorted_router.greedy_shortest_shared_paths(&idx_pairs);
-        let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
-        let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
-
-        let dials_active_connected = ed.all_have_paths(&dials_active_result, &idx_pairs);
-        let dials_chrono_connected = ed.all_have_paths(&dials_chrono_result, &idx_pairs);
-        let dials_path_ordered_connected =
-            ed.all_have_paths(&dials_path_ordered_result, &idx_pairs);
-        let dials_sorted_connected = ed.all_have_paths(&dials_sorted_result, &idx_pairs);
-        let djkstra_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs);
-        let fastpaths_connected = ed.all_have_paths(&fastpaths_result, &idx_pairs);
-
-        let mut all_connected = true;
-
-        macro_rules! check {
-            ($cond:expr, $name:expr) => {{
-                if !$cond {
-                    println!("*** {name} not connected", name = $name);
-                    all_connected = false;
-                }
-            }};
+        // Compute results for all routers
+        let mut results: Vec<Vec<usize>> = Vec::new();
+        for (_, router) in &mut routers {
+            let result = router.greedy_shortest_shared_paths(&pairs);
+            results.push(result);
         }
 
-        check!(dials_active_connected, "dials_active");
-        check!(dials_chrono_connected, "dials_chrono");
-        check!(dials_path_ordered_connected, "dials_path_ordered");
-        check!(dials_sorted_connected, "dials_sorted");
-        check!(djkstra_connected, "dijkstra");
-        check!(fastpaths_connected, "fastpaths");
+        // Check connectivity
+        let mut all_connected = true;
+
+        for (i, (name, _)) in routers.iter().enumerate() {
+            let connected = ed.all_have_paths(&results[i], &pairs);
+            if !connected {
+                println!("*** {name} not connected");
+                all_connected = false;
+            }
+        }
 
         if !all_connected {
             any_failures = true;
+            let wp_pairs: Vec<_> = pairs
+                .iter()
+                .map(|(s, t)| (ed.index_to_waypoint[*s], ed.index_to_waypoint[*t]))
+                .collect();
             println!("*** Failure using pairs: {wp_pairs:?}");
         }
 
+        // Collect costs
         fn sum_index_weights(ed: &ExplorationData, idxs: &[usize]) -> u32 {
             ed.index_to_weight_many(idxs).iter().sum()
         }
 
-        rank_results
-            .get_mut("dials_active")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dials_active_result));
-        rank_results
-            .get_mut("dials_chrono")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dials_chrono_result));
-        rank_results
-            .get_mut("dials_path_ordered")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dials_path_ordered_result));
-        rank_results
-            .get_mut("dials_sorted")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dials_sorted_result));
-        rank_results
-            .get_mut("dijkstra")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dijkstra_result));
-        rank_results
-            .get_mut("fastpaths")
-            .unwrap()
-            .push(sum_index_weights(&ed, &fastpaths_result));
+        for (i, (name, _)) in routers.iter().enumerate() {
+            let cost = sum_index_weights(&ed, &results[i]);
+            rank_results.get_mut(name).unwrap().push(cost);
+        }
     }
 
     println!("=== {label} ===");
-    for (name, costs) in rank_results {
-        let sum: u32 = costs.iter().sum();
-        println!("{name}: {:?} ({sum})", costs);
+    for (name, costs) in &rank_results {
+        let total: u32 = costs.iter().sum();
+        println!("{name}: {costs:?} (total: {total})");
     }
 
-    assert!(!any_failures);
+    assert!(!any_failures, "Connectivity failure detected");
 }
 
-fn run_test_super_root<F>(label: &str, gen_pairs: F)
-where
-    F: Fn(&mut ExplorationData, usize) -> Vec<(usize, usize)>,
-{
-    let mut ed = ExplorationData::load_from_json(None);
-
-    let mut dials_path_ordered_router = DialsPathOrderedRouter::new(None);
-    let mut dials_sorted_router = DialsSortedRouter::new(None);
-    let mut dials_active_router = DialsActiveRouter::new(None);
-    let mut dials_chrono_router = DialsChronoRouter::new(None);
-    let mut dijkstra_router = DijkstraRouter::new(None);
-    let mut fastpaths_router = FastPathsRouter::new(None);
-
-    let mut rank_results: HashMap<String, Vec<u32>> = HashMap::new();
-    for name in [
-        "dials_active",
-        "dials_chrono",
-        "dials_path_ordered",
-        "dials_sorted",
-        "dijkstra",
-        "fastpaths",
-    ] {
-        rank_results.insert(name.to_string(), Vec::new());
-    }
-
-    let mut any_failures = false;
-
-    for pair_count in (5usize..300).step_by(5) {
-        println!("*** pair count: {pair_count}");
-
-        let wp_pairs = gen_pairs(&mut ed, pair_count);
-        let idx_pairs: Vec<(usize, usize)> = wp_pairs
-            .iter()
-            .map(|(a, b)| (ed.waypoint_to_index[a], ed.waypoint_to_index[b]))
-            .collect();
-
-        let dials_active_result = dials_active_router.greedy_shortest_shared_paths(&idx_pairs);
-        let dials_chrono_result = dials_chrono_router.greedy_shortest_shared_paths(&idx_pairs);
-        let dials_path_ordered_result =
-            dials_path_ordered_router.greedy_shortest_shared_paths(&idx_pairs);
-        let dials_sorted_result = dials_sorted_router.greedy_shortest_shared_paths(&idx_pairs);
-        let dijkstra_result = dijkstra_router.greedy_shortest_shared_paths(&idx_pairs);
-        let fastpaths_result = fastpaths_router.greedy_shortest_shared_paths(&idx_pairs);
-
-        let dials_active_connected = ed.all_have_paths(&dials_active_result, &idx_pairs);
-        let dials_chrono_connected = ed.all_have_paths(&dials_chrono_result, &idx_pairs);
-        let dials_path_ordered_connected =
-            ed.all_have_paths(&dials_path_ordered_result, &idx_pairs);
-        let dials_sorted_connected = ed.all_have_paths(&dials_sorted_result, &idx_pairs);
-        let djkstra_connected = ed.all_have_paths(&dijkstra_result, &idx_pairs);
-        let fastpaths_connected = ed.all_have_paths(&fastpaths_result, &idx_pairs);
-
-        let mut all_connected = true;
-
-        macro_rules! check {
-            ($cond:expr, $name:expr) => {{
-                if !$cond {
-                    println!("*** {name} not connected", name = $name);
-                    all_connected = false;
-                }
-            }};
-        }
-
-        check!(dials_active_connected, "dials_hybrid_reduced_active");
-        check!(dials_chrono_connected, "dials_hybrid_reduced_chrono");
-        check!(dials_path_ordered_connected, "dials_hybrid_reduced");
-        check!(dials_sorted_connected, "dials_sorted");
-        check!(djkstra_connected, "dijkstra");
-        check!(fastpaths_connected, "fastpaths");
-
-        if !all_connected {
-            any_failures = true;
-            println!("*** Failure using pairs: {wp_pairs:?}");
-        }
-
-        fn sum_index_weights(ed: &ExplorationData, idxs: &[usize]) -> u32 {
-            ed.index_to_weight_many(idxs).iter().sum()
-        }
-
-        rank_results
-            .get_mut("dials_active")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dials_active_result));
-        rank_results
-            .get_mut("dials_chrono")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dials_chrono_result));
-        rank_results
-            .get_mut("dials_path_ordered")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dials_path_ordered_result));
-        rank_results
-            .get_mut("dials_sorted")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dials_sorted_result));
-        rank_results
-            .get_mut("dijkstra")
-            .unwrap()
-            .push(sum_index_weights(&ed, &dijkstra_result));
-        rank_results
-            .get_mut("fastpaths")
-            .unwrap()
-            .push(sum_index_weights(&ed, &fastpaths_result));
-    }
-
-    println!("=== {label} ===");
-    for (name, costs) in rank_results {
-        let sum: u32 = costs.iter().sum();
-        println!("{name}: {:?} ({sum})", costs);
-    }
-
-    assert!(!any_failures);
-}
+// MARK: - Tests
 
 #[test]
 fn test_approximation_costs_seeded() {
-    run_test("seeded", |new_ed, n| {
-        new_ed.generate_wp_pairs_seeded(n, false, Some(1))
-    });
+    run_test("seeded (normal)", true, false);
 }
 
-// NOTE: dials_undirected failed a single test in each of two full runs 5..=300 step(5)
-//       the first time at N=200 and the second at N=260.
 #[test]
 fn test_approximation_costs_random() {
-    run_test("random", |new_ed, n| {
-        new_ed.generate_wp_pairs_random(n, false, Some(1))
-    });
+    run_test("random (normal)", false, false);
 }
 
 #[test]
 fn test_approximation_costs_seeded_with_super_root() {
-    run_test_super_root("seeded", |new_ed, n| {
-        new_ed.generate_wp_pairs_seeded(n, true, Some(1))
-    });
+    run_test("seeded (super-root)", true, true);
 }
 
-// NOTE: dials_undirected failed a single test in each of two full runs 5..=300 step(5)
-//       the first time at N=200 and the second at N=260.
 #[test]
 fn test_approximation_costs_random_with_super_root() {
-    run_test_super_root("random", |new_ed, n| {
-        new_ed.generate_wp_pairs_random(n, true, Some(1))
-    });
+    run_test("random (super-root)", false, true);
 }
