@@ -349,9 +349,10 @@ impl DialsRouter {
 
         // Pair reduction...
         // NOTE: We need to maintain the original pairs for the deduplication step before returning.
-        let working_pairs = self
+        let (working_pairs, removables) = self
             .exploration_data
-            .transform_pairs_to_reduced_pairs(&pairs, &mut ordered_removables);
+            .transform_pairs_to_reduced_pairs(&pairs);
+        ordered_removables.extend(removables);
 
         let inbound_neighbors = self.reduced_index_to_in_neighbors.clone();
         let out_nbr_pos_maps = self.reduced_index_to_in_neighbors_pos.clone();

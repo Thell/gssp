@@ -63,7 +63,7 @@ pub struct ExplorationData {
     pub input_graph: InputGraph,
     pub fast_graph: FastGraph,
     pub calc: PathCalculator, // doesn't implement Clone or Debug so we have to make our own.
-    pub leaf_index_data: IntMap<usize, (usize, usize, SmallVec<[usize; 4]>)>,
+    pub leaf_index_to_parent_index: IntMap<usize, usize>,
     pub reduced_ref_graph: StableDiGraph<usize, usize>,
     pub reduced_index_to_in_neighbors: Vec<SmallVec<[usize; 4]>>,
     pub reduced_index_to_in_neighbors_weighted: Vec<SmallVec<[(usize, u32); 4]>>,
@@ -101,7 +101,10 @@ impl fmt::Debug for ExplorationData {
             .field("input_graph", &self.input_graph)
             .field("fast_graph", &self.fast_graph)
             .field("calc", &"PathCalculator(...)")
-            .field("leaf_index_data", &self.leaf_index_data)
+            .field(
+                "leaf_index_to_parent_index",
+                &self.leaf_index_to_parent_index,
+            )
             .field("reduced_ref_graph", &self.reduced_ref_graph)
             .field(
                 "reduced_index_to_in_neighbors",
@@ -153,7 +156,7 @@ impl Clone for ExplorationData {
             input_graph: self.input_graph.clone(),
             fast_graph: cloned_fast_graph.clone(),
             calc: fast_paths::create_calculator(&cloned_fast_graph),
-            leaf_index_data: self.leaf_index_data.clone(),
+            leaf_index_to_parent_index: self.leaf_index_to_parent_index.clone(),
             reduced_ref_graph: self.reduced_ref_graph.clone(),
             reduced_index_to_in_neighbors: self.reduced_index_to_in_neighbors.clone(),
             reduced_index_to_in_neighbors_weighted: self
@@ -479,92 +482,31 @@ impl ExplorationData {
         let fast_graph = fast_paths::prepare_with_params(&input_graph, &params);
         let calc = fast_paths::create_calculator(&fast_graph);
 
-        // ---------------------------------
-        // MARK: Reduced Reference Graph
-        // ---------------------------------
+        // ---- Reduced Reference Graph ----
 
         // We essentially redo everything we did above but on the reduced reference graph...
         // NOTE: All leaf nodes of ref_graph are removed and a mapping is created from the leaf
-        //       node to its surviving parent node.
+        //       node to its parent node.
         // NOTE: Since ref_graph was previously guaranteed to have all edges bi-directed except
         //       the super root, the reduced ref_graph is also guaranteed to have all edges
         //       bi-directed except the super root.
-        //
-        // When transforming input pairs, the expanding the surviving ancestor is used determine
-        // the type of expansion required for the pair and the parent index map is used to recover
-        // pendant chains.
-        let mut reduced_ref_graph = ref_graph.clone();
-
-        // Single map: leaf -> (immediate_parent, surviving_ancestor, pendant_chain excl. ancestor)
-        let mut leaf_index_data: IntMap<usize, (usize, usize, SmallVec<[usize; 4]>)> =
+        let mut leaf_index_to_parent_index =
             IntMap::with_capacity_and_hasher(num_nodes - 1, BuildNoHashHasher::default());
-
-        let mut made_progress = true;
-        let mut removal_count = 0;
-
-        while made_progress {
-            made_progress = false;
-            let mut to_remove = Vec::new();
-
-            for node in reduced_ref_graph.node_indices() {
-                // Protect base towns and super root
-                if nodes[node.index()].is_base_town {
-                    continue;
-                }
-
-                let in_degree = reduced_ref_graph
+        for node in ref_graph.node_indices() {
+            let nbr_count = ref_graph
+                .neighbors_directed(node, Direction::Incoming)
+                .count();
+            if nbr_count == 1 {
+                let parent = ref_graph
                     .neighbors_directed(node, Direction::Incoming)
-                    .count();
-
-                if in_degree == 1 {
-                    let parent_node = reduced_ref_graph
-                        .neighbors_directed(node, Direction::Incoming)
-                        .next()
-                        .unwrap();
-                    let parent_idx = parent_node.index();
-
-                    // Record immediate parent only; ancestor and chain computed later
-                    leaf_index_data.insert(node.index(), (parent_idx, 0, SmallVec::new()));
-
-                    to_remove.push(node);
-                    made_progress = true;
-                }
-            }
-
-            for n in to_remove {
-                reduced_ref_graph.remove_node(n);
-                removal_count += 1;
+                    .next()
+                    .unwrap();
+                leaf_index_to_parent_index.insert(node.index(), parent.index());
             }
         }
-
-        // Phase 2: Compute ancestors and pre-build chains
-        for leaf in leaf_index_data.keys().cloned().collect::<Vec<_>>() {
-            // Clone keys to avoid borrow issues
-            let mut chain = SmallVec::<[usize; 4]>::new();
-            let mut current = leaf_index_data[&leaf].0; // immediate parent
-
-            // Build chain in root-ward to leaf-ward order (closest to ancestor first)
-            while let Some(&(next_parent, _, _)) = leaf_index_data.get(&current) {
-                chain.push(current);
-                current = next_parent;
-            }
-            // current is now the surviving ancestor (not in map)
-
-            // Update entry: (parent unchanged, ancestor, chain excl. ancestor)
-            let entry = leaf_index_data.get_mut(&leaf).unwrap();
-            entry.1 = current;
-            entry.2 = chain;
-        }
-
-        #[cfg(debug_assertions)]
-        for (&leaf, &(_, anc, _)) in &leaf_index_data {
-            debug_assert!(
-                reduced_ref_graph.contains_node(petgraph::graph::NodeIndex::new(anc)),
-                "Surviving ancestor {} of leaf {} was removed!",
-                anc,
-                leaf
-            );
-        }
+        let removables = IntSet::from_iter(leaf_index_to_parent_index.keys().copied());
+        let mut reduced_ref_graph = ref_graph.clone();
+        reduced_ref_graph.retain_nodes(|_g, n| !removables.contains(&n.index()));
 
         // SAFETY: The reduced reference graph is built with the same assumption as the ref_graph
         //         that all nodes are reachable from the in and out neighbors except the super root.
@@ -572,11 +514,9 @@ impl ExplorationData {
         cc.sort_by_key(|c| c.len());
         debug_assert!(cc.len() == 2, "cc.len(): {}", cc.len());
         debug_assert!(
-            cc[1].len() == ref_graph.node_count() - removal_count - 1,
-            "cc[1].len(): {}, num_nodes: {}, removal_count: {}",
-            cc[1].len(),
-            reduced_ref_graph.node_count(),
-            removal_count
+            cc[1].len() == num_nodes - removables.len() - 1,
+            "cc[1].len(): {}",
+            cc[1].len()
         );
         debug_assert!(cc[0].len() == 1, "cc[0].len(): {}", cc[0].len());
         debug_assert!(
@@ -603,7 +543,7 @@ impl ExplorationData {
             Vec::with_capacity(num_nodes);
 
         for node_idx in ref_graph.node_indices() {
-            let is_removed_leaf = leaf_index_data.contains_key(&node_idx.index());
+            let is_removed_leaf = leaf_index_to_parent_index.contains_key(&node_idx.index());
             let mut in_neighbors: SmallVec<[usize; 4]> = if is_removed_leaf {
                 SmallVec::new()
             } else {
@@ -651,7 +591,7 @@ impl ExplorationData {
             Vec::with_capacity(num_nodes);
 
         for head in ref_graph.node_indices() {
-            let is_removed_leaf = leaf_index_data.contains_key(&head.index());
+            let is_removed_leaf = leaf_index_to_parent_index.contains_key(&head.index());
             let pos_map: IntMap<usize, usize> = if is_removed_leaf {
                 IntMap::default()
             } else {
@@ -736,7 +676,7 @@ impl ExplorationData {
             input_graph,
             fast_graph,
             calc,
-            leaf_index_data,
+            leaf_index_to_parent_index,
             reduced_ref_graph,
             reduced_index_to_in_neighbors,
             reduced_index_to_out_neighbors,
@@ -1000,193 +940,25 @@ impl ExplorationData {
     /// NOTE: Retains original order.
     ///
     /// If transformed source == target then the pair is omitted.
-    // pub fn transform_pairs_to_reduced_pairs(
-    //     &self,
-    //     pairs: &[(usize, usize)],
-    // ) -> (Vec<(usize, usize)>, Vec<usize>) {
-    //     // We need to track any single hop pairs that are removed leaf nodes
-    //     // for addition to the ordered_removables.
-    //     let mut sibling_parents = Vec::new();
-    //     let mut transformed_pairs: Vec<(usize, usize)> = Vec::new();
-    //     let leaf_to_parent = &self.leaf_index_to_surviving_ancestor_index;
-    //     for (orig_s, orig_t) in pairs {
-    //         let trans_s = leaf_to_parent.get(orig_s).copied().unwrap_or(*orig_s);
-    //         let trans_t = leaf_to_parent.get(orig_t).copied().unwrap_or(*orig_t);
-    //         if trans_s != trans_t {
-    //             transformed_pairs.push((trans_s, trans_t));
-    //         } else if orig_s != orig_t {
-    //             sibling_parents.push(trans_s);
-    //         }
-    //     }
-    //     (transformed_pairs, sibling_parents)
-    // }
-
-    /// Returns the surviving ancestor of the given node index.
-    /// If the node was never removed, returns the node itself.
-    pub fn surviving_ancestor(&self, idx: usize) -> usize {
-        self.leaf_index_data
-            .get(&idx)
-            .map(|&(_, anc, _)| anc)
-            .unwrap_or(idx)
-    }
-
-    /// Returns a view of the precomputed pendant chain from the given node to its
-    /// surviving ancestor, **excluding the ancestor itself**.
-    ///
-    /// The chain is ordered from the node closest to the ancestor to the original leaf
-    /// (i.e., root-ward to leaf-ward).
-    ///
-    /// Returns an empty slice if the node was not contracted.
-    pub fn pendant_chain(&self, idx: usize) -> &[usize] {
-        self.leaf_index_data
-            .get(&idx)
-            .map(|&(_, _, ref chain)| chain.as_slice())
-            .unwrap_or(&[])
-    }
-
-    /// Transforms original ref_graph index pairs into reduced_graph-compatible pairs.
-    ///
-    /// Returns:
-    /// - `working_pairs`: pairs with both endpoints present in the reduced graph
-    /// - `pre_added_nodes`: pendant nodes that must be included for connectivity
-    ///   (to be prepended to ordered_removables)
-    ///
-    /// All heavy graph queries are eliminated. The function now uses only
-    /// fast integer map lookups and short chain traversals.
-    // #[inline(always)]
-    // pub fn transform_pairs_to_reduced_pairs(
-    //     &mut self,
-    //     pairs: &[(usize, usize)],
-    //     pre_added_nodes: &mut Vec<usize>,
-    // ) -> Vec<(usize, usize)> {
-    //     let mut working_pairs = Vec::with_capacity(pairs.len());
-    //     let mut seen: IntSet<usize> =
-    //         IntSet::with_capacity_and_hasher(pairs.len() * 2, BuildNoHashHasher::default());
-
-    //     for &(orig_s, orig_t) in pairs {
-    //         if orig_s == orig_t {
-    //             continue;
-    //         }
-
-    //         let process_s = seen.insert(orig_s);
-    //         let process_t = seen.insert(orig_t);
-    //         if !process_s && !process_t {
-    //             continue;
-    //         }
-
-    //         // Both terminals belong to the same pendant subtree.
-    //         // Common case is that they are siblings...
-    //         let s_parent = self
-    //             .leaf_index_to_parent_index
-    //             .get(&orig_s)
-    //             .unwrap_or(&orig_s);
-    //         let t_parent = self
-    //             .leaf_index_to_parent_index
-    //             .get(&orig_t)
-    //             .unwrap_or(&orig_t);
-    //         if s_parent == t_parent {
-    //             pre_added_nodes.push(*s_parent);
-    //             // Pair is fully handled; omit from working_pairs
-    //             continue;
-    //         }
-
-    //         let anc_s = self.surviving_ancestor(orig_s);
-    //         let anc_t = self.surviving_ancestor(orig_t);
-
-    //         if anc_s == anc_t {
-    //             // Add the full connecting chain between them (intermediates only).
-    //             if let Some(path) = self.calc.calc_path(&self.fast_graph, orig_s, orig_t) {
-    //                 let nodes = path.get_nodes();
-    //                 pre_added_nodes.extend_from_slice(&nodes[1..nodes.len() - 1]);
-    //             } else {
-    //                 panic!(
-    //                     "Disconnected pair in same subtree: {} → {} (ancestor {})",
-    //                     orig_s, orig_t, anc_s
-    //                 );
-    //             }
-    //             // Pair is fully handled; omit from working_pairs
-    //             continue;
-    //         }
-
-    //         // Different surviving ancestors: lift terminals and add pendant chains
-    //         if process_s && orig_s != anc_s {
-    //             pre_added_nodes.extend_from_slice(self.pendant_chain(orig_s));
-    //         }
-    //         if process_t && orig_t != anc_t {
-    //             pre_added_nodes.extend_from_slice(self.pendant_chain(orig_s));
-    //         }
-
-    //         if anc_s != anc_t {
-    //             working_pairs.push((anc_s, anc_t));
-    //         }
-    //     }
-
-    //     working_pairs
-    // }
-
-    /// Transforms original ref_graph index pairs into reduced_graph-compatible pairs.
-    ///
-    /// Appends pendant nodes directly to the provided `pre_added_nodes` vector.
-    /// Returns only the list of working pairs (both endpoints present in reduced graph).
-    ///
-    /// All lookups are performed against a single precomputed map (`leaf_index_data`),
-    /// minimizing cache pressure and branch overhead in the loop.
     pub fn transform_pairs_to_reduced_pairs(
-        &mut self,
+        &self,
         pairs: &[(usize, usize)],
-        pre_added_nodes: &mut Vec<usize>,
-    ) -> Vec<(usize, usize)> {
-        let mut working_pairs = Vec::with_capacity(pairs.len());
-
-        for &(orig_s, orig_t) in pairs {
-            if orig_s == orig_t {
-                continue;
-            }
-
-            // Single map lookup for source
-            let (anc_s, chain_s) = self
-                .leaf_index_data
-                .get(&orig_s)
-                .map(|&(_, anc, ref ch)| (anc, ch.as_slice()))
-                .unwrap_or((orig_s, &[][..]));
-
-            // Single map lookup for target
-            let (anc_t, chain_t) = self
-                .leaf_index_data
-                .get(&orig_t)
-                .map(|&(_, anc, ref ch)| (anc, ch.as_slice()))
-                .unwrap_or((orig_t, &[][..]));
-
-            if anc_s == anc_t {
-                // Rare case: both terminals in same pendant subtree
-                if let Some(path) = self.calc.calc_path(&self.fast_graph, orig_s, orig_t) {
-                    let nodes = path.get_nodes();
-                    // Intermediates only (exclude orig_s and orig_t)
-                    pre_added_nodes.extend_from_slice(&nodes[1..nodes.len() - 1]);
-                } else {
-                    panic!(
-                        "Disconnected pair in same subtree: {} → {} (ancestor {})",
-                        orig_s, orig_t, anc_s
-                    );
-                }
-                continue;
-            }
-
-            // Append chains only when the terminal was contracted
-            if chain_s.len() > 0 {
-                pre_added_nodes.extend_from_slice(chain_s);
-            }
-            if chain_t.len() > 0 {
-                pre_added_nodes.extend_from_slice(chain_t);
-            }
-
-            // Only keep lifted pair if endpoints remain distinct
-            if anc_s != anc_t {
-                working_pairs.push((anc_s, anc_t));
+    ) -> (Vec<(usize, usize)>, Vec<usize>) {
+        // We need to track any single hop pairs that are removed leaf nodes
+        // for addition to the ordered_removables.
+        let mut sibling_parents = Vec::new();
+        let mut transformed_pairs: Vec<(usize, usize)> = Vec::new();
+        let leaf_to_parent = &self.leaf_index_to_parent_index;
+        for (orig_s, orig_t) in pairs {
+            let trans_s = leaf_to_parent.get(orig_s).copied().unwrap_or(*orig_s);
+            let trans_t = leaf_to_parent.get(orig_t).copied().unwrap_or(*orig_t);
+            if trans_s != trans_t {
+                transformed_pairs.push((trans_s, trans_t));
+            } else if orig_s != orig_t {
+                sibling_parents.push(trans_s);
             }
         }
-
-        working_pairs
+        (transformed_pairs, sibling_parents)
     }
 
     /// Returns the distance between two nodes in the reference graph

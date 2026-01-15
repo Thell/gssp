@@ -50,7 +50,7 @@ fn main() {
     info!("Generating {} pairs (min_path_len <= 5)…", pair_count);
     let pairs = router
         .exploration_data
-        .generate_wp_pairs_seeded(pair_count, true, Some(5));
+        .generate_idx_pairs_seeded(pair_count, true, Some(5));
 
     let idx_pairs: Vec<(usize, usize)> = pairs
         .iter()

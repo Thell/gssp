@@ -6,29 +6,14 @@
 /// to build an approximation to the Steiner forest problem and returns all
 /// intermediate nodes on all paths in 'as added' path order.
 ///
-/// Base reference graph details (without super root):
+/// Base reference graph details:
 /// * Node weighted planar graph node weights in range 0..=3
 /// * 947 nodes and 2149 edges
-/// * Node counts by degree: {1: 472, 2: 135, 3: 137, 4: 114, 5: 52, 6: 21, 7: 8, 8: 3, 9: 3, 14: 1}
+/// * 472 leaf nodes; 386 degree 2 to 4 nodes; 89 >= 5 degree nodes
 /// * Bi-directional anti-parallel edges with head node weight as edge weight
 ///
-/// Reduced graph details (with super root):
-/// Reduced reference graph has all ref_graph leaf nodes removed (non-recursive).
+/// Reduced reference graph has all leaf nodes removed.
 /// Super root node is added with in edges only from base towns.
-/// * Bi-directional anti-parallel edges with head node weight as edge weight
-/// * 475 nodes and 1205 edges
-/// * Node counts by degree: {1: 52, 2: 221, 3: 139, 4: 51, 5: 9, 6: 2, 33: 1}
-///
-/// *** Potential performance improvements:
-///
-/// NOTE: The remaining degree-1 nodes could potentially be removed by contraction
-/// during reduced_graph creation at a one-time cost. And expansion could be done
-/// during terminal pair transformation, also at a one-time cost.
-///
-/// If this was done the resulting counts would be:
-/// * tmp graph: node count 411 edge count 1076
-/// * tmp graph: degree count: {2: 239, 3: 126, 4: 39, 5: 4, 6: 2, 32: 1}
-///
 ///
 /// Key components:
 /// * Bi-directional Dial's algorithm
@@ -89,64 +74,6 @@ impl DialsRouter {
         let dstree = DSTree::new(&empty_adj, true);
 
         let num_nodes = ed.num_nodes;
-
-        // let mut degree_counter = IntMap::default();
-        // for node in ed.ref_graph.node_indices() {
-        //     let degree = ed.ref_graph.neighbors_directed(node, Incoming).count();
-        //     if degree > 30 {
-        //         println!(
-        //             "node {} degree {}",
-        //             ed.index_to_waypoint[node.index()],
-        //             degree
-        //         );
-        //     }
-        //     if degree_counter.contains_key(&degree) {
-        //         *degree_counter.get_mut(&degree).unwrap() += 1;
-        //     } else {
-        //         degree_counter.insert(degree, 1);
-        //     };
-        // }
-        // println! {"ref graph: node count {} edge count {}", ed.ref_graph.node_count(), ed.ref_graph.edge_count()};
-        // println! {"ref graph: degree count: {:?}", degree_counter};
-
-        // let mut degree_counter = IntMap::default();
-        // for node in ed.reduced_ref_graph.node_indices() {
-        //     let degree = ed
-        //         .reduced_ref_graph
-        //         .neighbors_directed(node, Incoming)
-        //         .count();
-        //     if degree_counter.contains_key(&degree) {
-        //         *degree_counter.get_mut(&degree).unwrap() += 1;
-        //     } else {
-        //         degree_counter.insert(degree, 1);
-        //     };
-        // }
-        // println! {"reduced graph: node count {} edge count {}", ed.reduced_ref_graph.node_count(), ed.reduced_ref_graph.edge_count()};
-        // println! {"reduced graph: degree count: {:?}", degree_counter};
-
-        // let mut tmp_graph = ed.reduced_ref_graph.clone();
-        // // Remove leaf nodes
-        // let mut made_progress = true;
-        // while made_progress {
-        //     made_progress = false;
-        //     for node in ed.ref_graph.node_indices() {
-        //         if tmp_graph.neighbors_directed(node, Incoming).count() == 1 {
-        //             made_progress = true;
-        //             tmp_graph.remove_node(node);
-        //         }
-        //     }
-        // }
-        // let mut degree_counter = IntMap::default();
-        // for node in tmp_graph.node_indices() {
-        //     let degree = tmp_graph.neighbors_directed(node, Incoming).count();
-        //     if degree_counter.contains_key(&degree) {
-        //         *degree_counter.get_mut(&degree).unwrap() += 1;
-        //     } else {
-        //         degree_counter.insert(degree, 1);
-        //     };
-        // }
-        // println! {"tmp graph: node count {} edge count {}", tmp_graph.node_count(), tmp_graph.edge_count()};
-        // println! {"tmp graph: degree count: {:?}", degree_counter};
 
         DialsRouter {
             exploration_data: ed,
@@ -428,13 +355,13 @@ impl DialsRouter {
 
         // Pair reduction...
         // NOTE: We need to maintain the original pairs for the deduplication step before returning.
-        let working_pairs = self
+        let (working_pairs, removables) = self
             .exploration_data
-            .transform_pairs_to_reduced_pairs(&pairs, &mut ordered_removables);
+            .transform_pairs_to_reduced_pairs(&pairs);
+        ordered_removables.extend(removables);
 
         let inbound_neighbors = self.reduced_index_to_in_neighbors.clone();
         let out_nbr_pos_maps = self.reduced_index_to_in_neighbors_pos.clone();
-
         // zero-weight augmentation occurs in these two data structures
         let mut outbound_neighbors_weighted = self.reduced_index_to_out_neighbors_weighted.clone();
         let mut weights = self.index_to_weight.clone();
@@ -475,8 +402,6 @@ impl DialsRouter {
         );
 
         for batch in batches {
-            // The cutoff can potentially be lower than pairs remaining in a batch
-            // and these control the recovery for those instances by falling back to MAX.
             let mut use_cutoff = true;
             let expected_ones_count = batch.len() + used_pairs.count_ones(..);
 
@@ -504,7 +429,7 @@ impl DialsRouter {
 
                     let &(s, t) = &pair_index_to_pair_key[&pair_index];
 
-                    // Capture pairs connected as a side-effect of connecting other pairs.
+                    // // Capture pairs connected as a side-effect of connecting other pairs.
                     if t != super_root_index && self.dstree.query(s, t) {
                         if let Some(original_idx) = working_pairs.iter().position(|&p| p == (s, t))
                         {
@@ -574,7 +499,6 @@ impl DialsRouter {
             }
         }
 
-        // Remove duplicates and initial terminal pairs.
         let mut seen = IntSet::from_iter(pairs.iter().flat_map(|&(s, t)| [s, t]));
         ordered_removables.retain(|&i| seen.insert(i));
         ordered_removables
