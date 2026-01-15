@@ -260,6 +260,14 @@ impl DialsRouter {
 
                     let current_distance = self.forward_data[current_node].0;
 
+                    if self.reverse_data[current_node].0 != u32::MAX {
+                        let candidate = current_distance + self.reverse_data[current_node].0;
+                        if candidate < best_distance {
+                            best_distance = candidate;
+                            best_meet_node = Some(current_node);
+                        }
+                    }
+
                     for &(neighbor, weight) in &outbound_neighbors_weighted[current_node] {
                         let new_distance = current_distance + weight;
                         if new_distance < self.forward_data[neighbor].0
@@ -269,14 +277,6 @@ impl DialsRouter {
                             self.forward_data[neighbor] = (new_distance, current_node as u32);
                             self.forward_buckets[(new_distance as usize) & MAX_WEIGHT]
                                 .push(neighbor);
-                        }
-                    }
-
-                    if self.reverse_data[current_node].0 != u32::MAX {
-                        let candidate = current_distance + self.reverse_data[current_node].0;
-                        if candidate < best_distance {
-                            best_distance = candidate;
-                            best_meet_node = Some(current_node);
                         }
                     }
                 }
@@ -299,6 +299,15 @@ impl DialsRouter {
                     have_reverse = true;
 
                     let current_distance = self.reverse_data[current_node].0;
+
+                    if self.forward_data[current_node].0 != u32::MAX {
+                        let candidate = current_distance + self.forward_data[current_node].0;
+                        if candidate < best_distance {
+                            best_distance = candidate;
+                            best_meet_node = Some(current_node);
+                        }
+                    }
+
                     let current_node_weight = weights[current_node];
 
                     for &neighbor in &inbound_neighbors[current_node] {
@@ -312,14 +321,6 @@ impl DialsRouter {
                                 .push(neighbor);
                         }
                     }
-
-                    if self.forward_data[current_node].0 != u32::MAX {
-                        let candidate = current_distance + self.forward_data[current_node].0;
-                        if candidate < best_distance {
-                            best_distance = candidate;
-                            best_meet_node = Some(current_node);
-                        }
-                    }
                 }
             }
 
@@ -327,7 +328,6 @@ impl DialsRouter {
                 break;
             }
 
-            // if best_meet_node.is_some() && (forward_layer + reverse_layer >= best_distance) {
             if have_forward && have_reverse && (forward_layer + reverse_layer >= best_distance) {
                 break;
             }
