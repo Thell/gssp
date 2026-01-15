@@ -13,7 +13,7 @@ fn bench_query(bencher: divan::Bencher) {
     // Keep min_path length short to ensure we have enough pairs
     let pairs = router
         .exploration_data
-        .generate_wp_pairs_seeded(100, false, Some(5));
+        .generate_idx_pairs_seeded(100, false, Some(5));
 
     bencher.bench_local(|| {
         for &(s, t) in &pairs {
